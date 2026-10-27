@@ -30,13 +30,19 @@ CACHE_TTL = 60
 _state_cache = {"at": 0, "data": None}
 _lock = threading.Lock()
 _refreshing = threading.Event()      # 后台刷新去重（stale-while-revalidate）
+_state_gen = 0                       # 凭据变更版本号：采集结束提交前核对，
+                                     # 防止变更前开始的采集把旧快照盖回缓存（增删账号 60s 不可见）
 
 
 def _invalidate_state():
-    """凭据变更后只把缓存标脏，立刻返回。
+    """凭据变更后把缓存标脏并递增版本号，立刻返回。
     前端在拿到响应后会自己再发一次 /api/state，无需在这里同步重读全部平台——
-    否则「添加账号 / 从本地客户端导入」按钮要等十几秒才有反应（看起来像点了没反应）。"""
-    _state_cache.update(at=0, data=None)
+    否则「添加账号 / 从本地客户端导入」按钮要等十几秒才有反应（看起来像点了没反应）。
+    ⚠ 必须持 _lock：check-then-use 竞态会让 collect_state 返回 None / 半份快照。"""
+    global _state_gen
+    with _lock:
+        _state_gen += 1
+        _state_cache.update(at=0, data=None)
 
 
 # ────────────────────────── 状态读取 ──────────────────────────
@@ -74,8 +80,33 @@ def _save_disk_snapshot(out):
         pass
 
 
+_SOFT_TIMEOUT = float(os.environ.get("DASHBOARD_READ_TIMEOUT", "8"))
+
+
+def _prev_accounts():
+    """上一轮快照里的账号（内存优先，其次磁盘），用于「单账号读超时」兜底。
+    返回 {(pid, name): account}，副本语义由调用方负责。"""
+    d = None
+    with _lock:
+        d = _state_cache["data"]
+    if not d:
+        d = _load_disk_snapshot() or {}
+    out = {}
+    for pid, p in (d.get("platforms") or {}).items():
+        for a in (p.get("accounts") or []):
+            if isinstance(a, dict) and a.get("name"):
+                out[(pid, a["name"])] = a
+    return out
+
+
 def _collect_pids(pids):
-    """真正执行一轮「读凭据 + 并发读账号」的完整采集，返回 pinfos。"""
+    """真正执行一轮「读凭据 + 并发读账号」的完整采集，返回 pinfos。
+
+    ⚠ 单账号软超时（2026-10-27，勿回退）：某个号卡在上游（改版/重试/网络抖动）
+    时，旧逻辑让整次刷新一起等（实测单号 20-75s，OfficeACE 起客户端甚至 80s）。
+    现在到 `DASHBOARD_READ_TIMEOUT`（默认 8s）就收工：已回来的用新值，没回来的
+    沿用上一轮快照并标 stale_read，后台线程自行超时——用户看到的刷新时间因此有上界。
+    """
     pinfos, loaded = {}, []
     for pid in pids:
         mod = PLATFORMS[pid]
@@ -96,20 +127,43 @@ def _collect_pids(pids):
         # 纯 I/O 等待型读取，线程开销可忽略：池上限拉到账号数级，
         # 避免「慢账号波次叠队」（25 账号 12 工人时最坏 3 波串行）
         workers = max(4, min(24, len(loaded)))
-        with cf.ThreadPoolExecutor(max_workers=workers) as ex:
-            futs = {ex.submit(_safe_read, mod, nm, ent): (pid, nm)
-                    for pid, nm, mod, ent in loaded}
-            for fu in cf.as_completed(futs):
+        ex = cf.ThreadPoolExecutor(max_workers=workers)
+        # 不用 with：退出时会 shutdown(wait=True)，把挂住的账号又等回来
+        futs = {ex.submit(_safe_read, mod, nm, ent): (pid, nm)
+                for pid, nm, mod, ent in loaded}
+        try:
+            for fu in cf.as_completed(futs, timeout=_SOFT_TIMEOUT):
                 got[futs[fu]] = fu.result()
+        except cf.TimeoutError:
+            pass
+        ex.shutdown(wait=False)
+        slow = [nm for (pid, nm) in futs.values() if (pid, nm) not in got]
+        if slow:
+            log("状态采集：%d 个账号超过 %.1fs 未返回，先用上轮快照（%s）"
+                % (len(slow), _SOFT_TIMEOUT, "、".join(slow[:4]) + ("…" if len(slow) > 4 else "")))
+
+    prev = _prev_accounts() if len(got) < len(loaded) else {}
     for pid, nm, mod, ent in loaded:
         # 保持凭据文件中的顺序，卡片不会每次刷新乱跳
-        pinfos[pid]["accounts"].append(got.get((pid, nm)) or _blank_acct(nm, "读取失败"))
+        v = got.get((pid, nm))
+        if v is None:
+            old = prev.get((pid, nm))
+            if isinstance(old, dict):
+                v = json.loads(json.dumps(old))     # 深拷贝：不能改到缓存里的那份
+                v["stale_read"] = True
+                if isinstance(v.get("extra"), dict):
+                    v["extra"]["stale_read"] = True
+            else:
+                v = _blank_acct(nm, "读取超时（%.0fs），下一轮自动重试" % _SOFT_TIMEOUT)
+        pinfos[pid]["accounts"].append(v)
     return pinfos
 
 
 def _finalize(out, pinfos, scope, stamp):
-    if scope and _state_cache["data"]:
-        out = json.loads(json.dumps(_state_cache["data"]))   # 深拷贝，避免污染旧快照
+    # 调用方已持 _lock；底稿先取进局部变量，避免「先判后用」间被并发失效打断
+    base = _state_cache["data"]
+    if scope and base:
+        out = json.loads(json.dumps(base))   # 深拷贝，避免污染旧快照
         out["platforms"].update(pinfos)
         out["generated_at"] = stamp
         out["log"] = LOG[-40:]
@@ -124,19 +178,42 @@ def _finalize(out, pinfos, scope, stamp):
     else:
         out["hint"] = ("未检测到任何平台凭据。最省事的办法：点右上角「添加账号」→"
                        "「从本地客户端导入」，会自动读取你已登录的桌面端登录态"
-                       "（WorkBuddy / MiniMax / DuMate / WPS 灵犀 / Trae / Qoder / ZCode / OfficeACE / CodeArts / TeleAgent）。")
+                       "（WorkBuddy / MiniMax / DuMate / WPS 灵犀 / Trae / Qoder / ZCode / OfficeACE / CodeArts）。")
+    return out
+
+
+_full_lock = threading.Lock()        # 全量采集单飞：force 与后台 SWR 共用（2026-10-27）
+_full_done = {"at": 0.0}             # 最近一次全量采集「写进缓存」的时刻
+
+
+def _collect_all():
+    """跑一次全量采集并写缓存 + 磁盘快照。调用方必须持有 _full_lock。
+    采集期间凭据被增删（_state_gen 变化）时不写缓存/磁盘，只把结果返回给本次调用方
+    （与旧 force 语义一致：本次响应照常，只是不带缓存语义；下次请求经 SWR 重采）。"""
+    with _lock:
+        gen0 = _state_gen
+    pinfos = _collect_pids(list(PLATFORMS.keys()))
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    out = _finalize(None, pinfos, None, stamp)
+    with _lock:
+        stale = _state_gen != gen0
+        if not stale:
+            _state_cache.update(at=time.time(), data=out)
+    if not stale:
+        _save_disk_snapshot(out)
+        _full_done["at"] = time.time()
     return out
 
 
 def _bg_refresh():
     """后台全量刷新（stale-while-revalidate 的 revalidate 半边）。
-    完成后更新内存缓存 + 磁盘快照；期间新来的普通请求继续拿旧快照。"""
+    完成后更新内存缓存 + 磁盘快照；期间新来的普通请求继续拿旧快照。
+    ⚠ 提交前核对 _state_gen：采集期间若发生凭据增删（_invalidate_state），
+    这份变更前开始的采集结果必须整体丢弃，否则旧数据会顶着新时间戳
+    盖回缓存和磁盘快照（删除的号还在、新加的号不见，且 60s 内不自愈）。"""
     try:
-        pinfos = _collect_pids(list(PLATFORMS.keys()))
-        out = _finalize(None, pinfos, None, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-        with _lock:
-            _state_cache.update(at=time.time(), data=out)
-        _save_disk_snapshot(out)
+        with _full_lock:                     # 与手动刷新互斥：绝不允许两份全量采集并行
+            _collect_all()
     except Exception as e:
         log("后台刷新状态失败：%s" % str(e)[:120])
     finally:
@@ -159,14 +236,18 @@ def collect_state(force=False, scope=None):
     """
     now = time.time()
     # 普通请求走缓存；带 scope 的请求本来就是为了拿最新值，直接重读
-    if not force and not scope and _state_cache["data"] and now - _state_cache["at"] < CACHE_TTL:
-        return _state_cache["data"]
-    if scope and not _state_cache["data"]:
+    if not force and not scope:
+        with _lock:   # 判定与取值同锁：invalidate 插进来会 return None（_r_api_state 直接 500）
+            d, at = _state_cache["data"], _state_cache["at"]
+        if d and now - at < CACHE_TTL:
+            return d
+    with _lock:
+        base = _state_cache["data"]      # scope 合并语义在采集前取定
+        gen0 = _state_gen
+    if scope and not base:
         scope = None   # 还没有底稿可合并，退回全量首读
 
     with _lock:
-        pids = [scope] if (scope in PLATFORMS) else list(PLATFORMS.keys())
-
         # ── stale-while-revalidate：普通请求 + 有旧快照可回 → 先回旧值，后台补新
         if not force and not scope:
             stale = _state_cache["data"] or _load_disk_snapshot()
@@ -182,14 +263,34 @@ def collect_state(force=False, scope=None):
                 out["stale"] = True          # 前端提示「显示的是上次快照，后台刷新中」
                 return out
 
-        # ── 同步路径：force / scope / 磁盘快照也没有的首次启动
-        pinfos = _collect_pids(pids)
-        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # ── 同步路径：force / scope / 磁盘快照也没有的首次启动。
+    #    采集放在锁外（与 _bg_refresh 同款做法）：单平台读也可能含慢续期
+    #    （过期凭证起客户端服务/拉浏览器，最长 ~1 分钟），抓着锁做会让
+    #    并发的 /api/state 全部卡在锁上，看板整体跟着卡。
+    if not scope:
+        # 全量：与后台 SWR 共用 _full_lock（2026-10-27）。旧逻辑 force 完全不看
+        # _refreshing，页面一打开后台就在采集、用户再点刷新就是两份全量并行——
+        # 实测「一键执行」的启动阶段因此从 6.0s 涨到 14.1s。
+        t0 = time.time()
+        with _full_lock:
+            if _full_done["at"] > t0:      # 等锁期间已有一次「本次请求之后完成」的采集 → 复用
+                with _lock:
+                    d = _state_cache["data"]
+                if d:
+                    return d
+            return _collect_all()
+    pids = [scope] if (scope in PLATFORMS) else list(PLATFORMS.keys())
+    pinfos = _collect_pids(pids)
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with _lock:
+        if _state_gen != gen0:
+            # 采集期间凭据被增删：这份快照可能混着变更前后的数据，
+            # 不回写缓存/磁盘（缓存已标脏，下一次请求经 SWR 重新全量采集）；
+            # 本次响应仍返回采集结果，只是不带缓存语义
+            return _finalize(None, pinfos, None, stamp)
         out = _finalize(None, pinfos, scope, stamp)
-        if not scope:
-            _save_disk_snapshot(out)
-        _state_cache.update(at=now, data=out)
-        return out
+        _state_cache.update(at=time.time(), data=out)
+    return out
 
 
 # ────────────────────────── 任务执行 ──────────────────────────
@@ -198,22 +299,23 @@ def run_tasks(platform, names=None, tasks=("checkin",), chat_text=None, job=None
     if not mod:
         return {"ok": False, "error": "未知平台 %s" % platform, "results": []}
 
-    def tick(label):
-        if job is not None:
-            job["current_name"] = name
-            job["current_task"] = label
-
     accs = mod.load_accounts()
     if not accs:
         return {"ok": False, "error": "未找到 %s 凭据" % platform, "results": []}
 
     targets = [n for n in (names or []) if n in accs] if names else list(accs.keys())
-    results = []
-    for name in targets:
+    if not targets:
+        return {"ok": False, "error": "无可执行账号", "results": []}
+
+    job_lock = threading.Lock()   # 多账号并发时保护 job["steps"]/["done"] 的读改写
+
+    def run_one(name):
         ent = accs[name]
         item = {"name": name, "ok": True, "steps": []}
         for tk in tasks:
-            tick(mod.TASKS and tk)
+            if job is not None:
+                job["current_name"] = name
+                job["current_task"] = tk
             try:
                 r = mod.run_task(name, ent, tk)
             except Exception as e:
@@ -223,14 +325,37 @@ def run_tasks(platform, names=None, tasks=("checkin",), chat_text=None, job=None
             item["steps"].append(st)
             log("%s[%s] %s → %s" % (platform, name, tk, st["msg"]))
             if job is not None:
-                job["steps"].append(dict(st, name=name))
-                job["done"] = job.get("done", 0) + 1
-            time.sleep(0.4)
+                with job_lock:
+                    job["steps"].append(dict(st, name=name))
+                    job["done"] = job.get("done", 0) + 1
+            time.sleep(0.4)   # 同账号相邻任务的节流；跨账号并发后被整体摊薄
         item["ok"] = all(st.get("ok") for st in item["steps"]) if item["steps"] else False
-        results.append(item)
-        time.sleep(0.5)
+        return item
 
-    collect_state(force=True)
+    # 账号级并发：签到各账号 token/会话互不相干，纯 I/O 等待，线程池把
+    # 「串行 × 账号数」压成「最慢一个账号」，也顺带摊薄 0.4s 节流 sleep。
+    # 单账号直接内联调用（runOne 路径零额外开销）。
+    if len(targets) == 1:
+        results = [run_one(targets[0])]
+    else:
+        workers = max(2, min(6, len(targets)))
+        with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = {ex.submit(run_one, nm): nm for nm in targets}
+            got = {nm: None for nm in targets}
+            for fu in cf.as_completed(futs):
+                got[futs[fu]] = fu.result()
+        results = [got[nm] for nm in targets]   # 保持凭据文件顺序，前端步骤条不乱跳
+
+    if job is not None:
+        # 异步任务（一键执行）：步骤跑完立即标记完成、进度条立刻收尾；
+        # 状态重读只刷本平台并丢到后台——不再让进度条干等全平台网络读（原先是
+        # collect_state(force=True) 同步全量，慢账号能把收尾拖住 30s+）。
+        threading.Thread(target=collect_state, kwargs={"force": True, "scope": platform},
+                         daemon=True, name="state-posttask").start()
+        return {"ok": True, "results": results, "state": None}
+
+    # 同步任务（单账号按钮）：只重读本平台（秒级），替代原先的全平台重读
+    collect_state(force=True, scope=platform)
     return {"ok": True, "results": results, "state": collect_state(force=False)}
 
 

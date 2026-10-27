@@ -66,3 +66,8 @@ chatgpt-to-api/
 codex-chatgpt-web/
 codex-proxy/
 codex-proxy/
+
+# 轮转日志备份（*.log 已忽略，.log.old 需单列）
+*.log.old
+# 一次性排障探针（打印凭据/令牌细节，仅本机）
+tests/probe_*.py

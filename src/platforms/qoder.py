@@ -181,6 +181,23 @@ def _benefit_of(c):
     return kind, amt
 
 
+def _daily_state(camps):
+    """当日签到活动的状态：CLAIMED（已领）/ CLAIMABLE（可领）/ none（当前窗口无活动）。
+    ⚠ 每日活动 10:00（UTC+8）发放：00:00-10:00 之间昨日活动已过期、今日未发放，
+    「无可领」≠「已领」——旧逻辑 not avail 会在这段时间把卡片误显示成「今日已签」。"""
+    now = time.time()
+    for c in (camps.get("campaigns") or []):
+        if c.get("actionType") != "CLAIM_BENEFIT":
+            continue
+        end = c.get("endAt")
+        if end and float(end) < now:
+            continue   # 已过期的旧活动不算
+        st = c.get("claimStatus")
+        if st in ("CLAIMED", "CLAIMABLE"):
+            return st
+    return "none"
+
+
 # ───────────────────────── 读取 ─────────────────────────
 def read_account(name, ent):
     # 续期按钮预填用：ent.phone 优先，键名是 11 位手机号时兑底
@@ -203,6 +220,7 @@ def read_account(name, ent):
         return empty
 
     avail = _claimable(camps)
+    daily = _daily_state(camps)   # CLAIMED / CLAIMABLE / none
     packages, remain, total, used = [], 0, 0, 0
     usage = _usage(token)
     if usage:
@@ -230,11 +248,15 @@ def read_account(name, ent):
     return {
         "name": name, "ok": True, "error": None,
         "level": ("Qoder CN · " + str(user_type)) if user_type else "Qoder CN",
-        "signed_today": not avail,
+        # 以当日活动的 claimStatus 为准：CLAIMED=已签；CLAIMABLE/无活动=未签
+        # （无活动时多为 10:00 前未发放，extra.daily_status 提示，不再误报「已签」）
+        "signed_today": daily == "CLAIMED",
         "credits": {"remain": round(remain), "total": round(total), "used": round(used)},
         "packages": packages,
         "extra": {
             "can_sign_in": bool(avail),
+            "daily_status": {"CLAIMED": "今日已领取", "CLAIMABLE": "可领取",
+                             "none": "未到刷新时间（每日 10:00 发放）"}.get(daily, daily),
             "today_reward": amt,
             "today_kind": kind,
             "campaign_count": len(camps.get("campaigns") or []),
@@ -260,7 +282,10 @@ def run_task(name, ent, task_key):
 
     avail = _claimable(camps)
     if not avail:
-        return {"ok": True, "msg": "今日无可领活动（已领取或未到刷新时间）"}
+        daily = _daily_state(camps)
+        if daily == "CLAIMED":
+            return {"ok": True, "msg": "今日已领取（活动状态 CLAIMED）"}
+        return {"ok": True, "msg": "未到刷新时间（每日 10:00 发放当日活动），稍后再来"}
 
     msgs = []
     allok = True

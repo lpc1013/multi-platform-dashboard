@@ -26,7 +26,7 @@ try:
 except Exception:
     pass
 from oauth_common import (
-    DEVICE_GRANT_TYPE, PROVIDERS, UA, _CODE_SEL, _JOBS, _OFFSCREEN_ARGS, _PHONE_SEL, _click_consent, _click_text, _consent_checked, _first_sel, _has_captcha, _job_lock, _login_submitted, _new_job, _origin, _pkce, _post_form, _provider, _pull_window_front, _view, get_job, submit_code,
+    DEVICE_GRANT_TYPE, PROVIDERS, UA, VERIFY_TLS, _CODE_SEL, _JOBS, _OFFSCREEN_ARGS, _PHONE_SEL, _click_consent, _click_text, _consent_checked, _first_sel, _has_captcha, _job_lock, _login_submitted, _new_job, _origin, _pkce, _post_form, _provider, _pull_window_front, _view, get_job, submit_code,
 )
 
 
@@ -84,7 +84,7 @@ def _cli_poll_start(platform, sub):
     try:
         if requests is None:
             raise RuntimeError("缺少依赖 requests")
-        r = requests.post(p["init_url"], timeout=25, verify=False,
+        r = requests.post(p["init_url"], timeout=25, verify=VERIFY_TLS,
                           headers={"Authorization": "Bearer " + bearer,
                                    "Content-Type": "application/json",
                                    "Accept": "application/json", "User-Agent": UA},
@@ -129,15 +129,15 @@ def _cli_poll_start(platform, sub):
 def _cli_poll_once(flow):
     """ZCode 轮询一次。返回 (state, data)。"""
     try:
-        r = requests.get(flow["poll_url"], timeout=25, verify=False,
+        r = requests.get(flow["poll_url"], timeout=25, verify=VERIFY_TLS,
                          headers={"Authorization": "Bearer " + flow["poll_token"],
                                   "Accept": "application/json", "User-Agent": UA})
         try:
             d = r.json()
         except Exception:
-            return "error", {"error": "响应不是 JSON（HTTP %s）" % r.status_code}
+            return "error", {"error": "响应不是 JSON（HTTP %s）" % r.status_code, "transient": True}
     except Exception as e:
-        return "error", {"error": str(e)[:150]}
+        return "error", {"error": str(e)[:150], "transient": True}
     if r.status_code != 200 or d.get("code") != 0:
         return "error", d
     data = d.get("data") or {}
@@ -265,15 +265,15 @@ def _qoder_poll_once(flow):
     })
     url = flow["openapi_base_url"] + "/api/v1/deviceToken/poll?" + qs
     try:
-        r = requests.get(url, timeout=25, verify=False,
+        r = requests.get(url, timeout=25, verify=VERIFY_TLS,
                          headers={"Accept": "application/json", "User-Agent": UA})
         try:
             d = r.json()
         except Exception:
             _qoder_debug("poll", r.status_code, (r.text or "")[:400])
-            return "error", {"error": "响应不是 JSON（HTTP %s）" % r.status_code}
+            return "error", {"error": "响应不是 JSON（HTTP %s）" % r.status_code, "transient": True}
     except Exception as e:
-        return "error", {"error": str(e)[:150]}
+        return "error", {"error": str(e)[:150], "transient": True}
     if r.status_code == 404:
         return "pending", d              # 还没授权，继续轮询
     if not r.ok:
@@ -324,9 +324,9 @@ def device_poll(flow):
     try:
         sc, d = _post_form(url, body)
     except Exception as e:
-        return "error", {"error": str(e)[:150]}
+        return "error", {"error": str(e)[:150], "transient": True}
     if not isinstance(d, dict):
-        return "error", {"error": "响应不是 JSON"}
+        return "error", {"error": "响应不是 JSON", "transient": True}
     if sc == 200 and d.get("access_token"):
         return "ok", d
     err = str(d.get("error") or d.get("status") or "")

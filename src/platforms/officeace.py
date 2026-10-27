@@ -51,6 +51,7 @@ import hashlib
 import time
 import ctypes
 import subprocess
+import threading
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlparse, quote
 
@@ -168,11 +169,15 @@ def _derive_key(ak, sk, info):
 
 def sign_request(method, url, ak, sk, sts, project_id="", body_text="",
                  extra_headers=None, pre_signed=False, query=None):
-    """返回带签名的完整请求头 dict（含 Authorization）"""
+    """返回带签名的完整请求头 dict（含 Authorization）。
+
+    sts 为空 = 用 **永久访问密钥** 签名：华为云官方口径是「临时访问密钥才需要
+    X-Security-Token」，永久密钥必须不带这个 header（空值会被网关判成无效 token）。"""
     h = dict(extra_headers or {})
     xdate = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     h["X-Sdk-Date"] = xdate
-    h["X-Security-Token"] = sts
+    if sts:
+        h["X-Security-Token"] = sts
     h["Host"] = urlparse(url).netloc
     if project_id:
         h["X-Project-ID"] = project_id
@@ -433,8 +438,11 @@ def _oc_sid():
     try:
         ls = json.load(open(lsp, encoding="utf-8"))
         key = _dpapi(base64.b64decode(ls["os_crypt"]["encrypted_key"])[5:])
-        tmp = os.path.join(tempfile.gettempdir(), "oc_cookies_ro.db")
+        fd, tmp = tempfile.mkstemp(prefix="oc_cookies_ro_", suffix=".db")
+        os.close(fd)
         shutil.copyfile(db, tmp)           # 原库可能被客户端锁住 → 复制后读
+                                           # （每线程独立临时名：写死共享名时，并发复制的
+                                           #   线程会撞上正在读的线程 → PermissionError）
         try:
             con = sqlite3.connect(tmp)
             try:
@@ -460,33 +468,66 @@ def _oc_sid():
     return sid
 
 
+_persist_lock = threading.Lock()   # 凭据落盘互斥：并发续期时后写者会用旧快照覆盖前者
+
+
 def _persist_entry(name, ent):
     """把续期后的凭据写回 officeace_accounts.json（首个存在的文件，否则建在 DATA_DIR）。"""
     keep = ("ak", "sk", "sts_token", "project_id", "expires_at", "refresh_token",
-            "refresh_expires_at", "user_id", "host", "region", "name")
-    path = None
-    for p in _acc_paths("officeace_accounts.json"):
-        if os.path.exists(p):
-            path = p
-            break
-    path = path or _acc_paths("officeace_accounts.json")[0]
+            "refresh_expires_at", "user_id", "host", "region", "name",
+            "source", "phone", "user_name")
+    with _persist_lock:
+        path = None
+        for p in _acc_paths("officeace_accounts.json"):
+            if os.path.exists(p):
+                path = p
+                break
+        path = path or _acc_paths("officeace_accounts.json")[0]
+        try:
+            data = dec_cred(json.load(open(path, encoding="utf-8"))) if os.path.exists(path) else {}
+            if not isinstance(data, dict):
+                data = {}
+            old = data.get(name) or {}
+            # 身份闸：落盘前后 uid 不同＝把别的号的凭据写进了这个键（串号唯一的发生点），
+            # 宁可续期失败，也不让两个号长成同一条凭据。
+            ou, nu = officeace_stable_uid(old.get("user_id")), officeace_stable_uid(ent.get("user_id"))
+            if ou and nu and ou != nu:
+                return
+            data[name] = {k: ent.get(k, "") for k in keep if ent.get(k)}
+            tmp = path + ".tmp"
+            json.dump(enc_cred(data), open(tmp, "w", encoding="utf-8"),
+                      ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
+        except Exception:
+            pass
+
+
+def save_ak_account(name, ak, sk, project_id="", source="永久访问密钥（IAM）"):
+    """把一对**永久访问密钥**写进看板凭据（sts_token 留空 = 永久模式）。
+
+    为什么需要它：AgentArts 签名支持永久 AK/SK（临时密钥才要 X-Security-Token），
+    用永久密钥后不再依赖桌面客户端续 STS，也就不存在「只有当前登录号才会被续期、
+    另一个号每天要重新手机号登录」的问题。身份字段（user_id/phone）从旧条目继承，
+    避免覆盖后与客户端会话对不上号。
+    """
+    ak, sk, name = (ak or "").strip(), (sk or "").strip(), (name or "").strip()
+    if not (ak and sk and name):
+        return False, "需要账号名 + AK + SK 三样"
+    ent = {"ak": ak, "sk": sk, "sts_token": "", "expires_at": "",
+           "host": DEFAULT_HOST, "region": REGION, "source": source}
+    if (project_id or "").strip():
+        ent["project_id"] = project_id.strip()
     try:
-        data = dec_cred(json.load(open(path, encoding="utf-8"))) if os.path.exists(path) else {}
-        if not isinstance(data, dict):
-            data = {}
-        old = data.get(name) or {}
-        # 身份闸：落盘前后 uid 不同＝把别的号的凭据写进了这个键（串号唯一的发生点），
-        # 宁可续期失败，也不让两个号长成同一条凭据。
-        ou, nu = officeace_stable_uid(old.get("user_id")), officeace_stable_uid(ent.get("user_id"))
-        if ou and nu and ou != nu:
-            return
-        data[name] = {k: ent.get(k, "") for k in keep if ent.get(k)}
-        tmp = path + ".tmp"
-        json.dump(enc_cred(data), open(tmp, "w", encoding="utf-8"),
-                  ensure_ascii=False, indent=1)
-        os.replace(tmp, path)
+        old = (load_accounts() or {}).get(name) or {}
+        for k in ("user_id", "phone", "user_name"):
+            if old.get(k):
+                ent[k] = old[k]
+        if "project_id" not in ent and old.get("project_id"):
+            ent["project_id"] = old["project_id"]   # 永久密钥不需要它，但保留以免别的接口缺参
     except Exception:
         pass
+    _persist_entry(name, ent)
+    return True, "已按永久访问密钥保存：%s" % name
 
 
 def pick_live_session(name, ent, accs):
@@ -531,9 +572,13 @@ def _current_session_uid():
         return None
 
 
-def try_refresh(name, ent):
+def try_refresh(name, ent, quick=False):
     """无人值守刷新。成功返回 (True, 提示) 并就地更新 ent + 持久化。
     本函数直启的 ServiceHost 在结束时回收（见 _service_stop 的 NATIVE_SERVICE_STATE_INVALID 教训）。
+
+    quick=True：签到路径专用 —— 绝不等待 GUI、绝不拉起裸 host、SQLite 轮询压到 4s
+               （islogin 也压到 6s 超时）；完整续期交给后台线程（read_account/_bg_renew）。
+    服务没在跑就立刻返回失败，让签到秒级跳到下一条；完整续期交给状态读取路径（read_account）。
 
     ⚠ 2026-10-22：GUI 在跑时绝不直启裸 host —— 客户端检测到另一个 native service
     host 在跑就拒启（startup-failure.json 实证），用户会打不开客户端。GUI 在跑就
@@ -565,6 +610,14 @@ def try_refresh(name, ent):
     if cur and my and cur != my:
         return False, ("客户端当前登录的是其他账号（客户端只刷新当前登录账号）；"
                        "请打开客户端切换到本账号登录，或用本账号手机号看板短信登录")
+    if quick:
+        if not _service_up():
+            return False, "客户端服务未运行（签到不等待/拉起客户端，请打开客户端后重试）"
+        ok, qmsg = _try_refresh_inner(name, ent, poll_seconds=4, http_timeout=6)
+        if not ok:
+            # quick 失败也进冷却（比全路径短）：否则签到/重试每轮都白付 islogin+轮询 ~20s
+            _refresh_fail[name] = (time.time() + 120, qmsg)
+        return ok, qmsg
     spawned = False
     try:
         if not _service_up():
@@ -574,6 +627,12 @@ def try_refresh(name, ent):
                     time.sleep(1.0)
                     if _service_up():
                         break
+                if not _service_up():
+                    # GUI 在跑但服务迟迟没起来：绝不能直启裸 host——客户端检测到
+                    # 第二个 native service host 会拒启（用户打不开客户端），
+                    # 这是本函数头部写死的不变式，等待超时也不例外
+                    return False, ("果办客户端正在运行但其服务 25 秒未就绪，已跳过本次"
+                                   "自动续期（避免顶退客户端）；请重开客户端后重试")
             if not _service_up():
                 ok, msg = _service_start()
                 if not ok:
@@ -589,7 +648,7 @@ def try_refresh(name, ent):
             _service_stop()
 
 
-def _try_refresh_inner(name, ent):
+def _try_refresh_inner(name, ent, poll_seconds=24, http_timeout=15):
     if not _service_up():
         return False, "服务未就绪"
     sid = _oc_sid()
@@ -605,14 +664,14 @@ def _try_refresh_inner(name, ent):
         req = urllib.request.Request(
             "https://127.0.0.1:%d/api/islogin" % _service_api_port(),
             headers={"Cookie": "oc_sid=%s" % sid})
-        with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+        with urllib.request.urlopen(req, timeout=http_timeout, context=ctx) as r:
             j = json.loads(r.read().decode("utf-8", "replace"))
     except Exception as e:
         return False, "islogin 调用失败：%s" % str(e)[:120]
     if not j.get("islogin"):
         return False, ("华为账号会话已失效（islogin=false）：请在果办 OfficeAce 客户端"
                        "重新登录，并勾选「记住我 / 30 天内免登录」，看板会自动读取新会话")
-    # 轮询 SQLite 等新凭据落盘（实测 1~5s）
+    # 轮询 SQLite 等新凭据落盘（实测 1~5s；quick 模式压到 8s，签到不等慢续期）
     try:
         sys.path.insert(0, ROOT)
         import local_import
@@ -621,7 +680,7 @@ def _try_refresh_inner(name, ent):
     new = None
     seen_same_uid = False
     saw_any, why_empty = False, ""
-    for _ in range(24):
+    for _ in range(poll_seconds):
         time.sleep(1.0)
         try:
             _ok, _m, accs = local_import.read_officeace()
@@ -647,13 +706,14 @@ def _try_refresh_inner(name, ent):
             # 一条会话都没读到（库被客户端写锁占着 / 会话表空）：这跟「客户端里没有
             # 本账号」是两种故障，报错了人就只会去切账号，而真正要做的是重开客户端。
             return False, ("读不到客户端会话（%s），无法自动续期；"
-                           "请打开 OfficeACE 客户端登录后再续期" % (why_empty or "24 秒内无返回"))
+                           "请打开 OfficeACE 客户端登录后再续期"
+                           % (why_empty or "%d 秒内无返回" % poll_seconds))
         if not seen_same_uid:
             return False, ("客户端里没有本账号（uid %s）的登录会话，不能借用别的号的凭据；"
                            "请在 OfficeACE 客户端切到该账号登录，或在看板里用该手机号"
                            "「手机号+验证码登录」重登一次后再续期"
                            % (officeace_stable_uid(ent.get("user_id")) or "?")[:20])
-        # 本号会话在客户端里、但 24 秒一点没动：客户端只刷新**当前登录**的那个号，
+        # 本号会话在客户端里、但整个轮询期一点没动：客户端只刷新**当前登录**的那个号，
         # 其余号那条会话会一整天停在同一时刻（2026-10-20 实证：0623 停在 07:14，
         # 同时在用的号刷到了 14:08）。点名那个号，比「刷新未生效」可操作得多。
         fresher = None
@@ -682,6 +742,63 @@ def _try_refresh_inner(name, ent):
     return True, "已自动续期至 %s" % (ent.get("expires_at") or "")[:19]
 
 
+def _tomb_path():
+    return _dd.path("officeace_deleted.json")
+
+
+def _load_tombs():
+    """删除墓碑：用户明确删掉的账号（按稳定 uid + 键名）。
+    客户端 SQLite 里的会话每次 load 都会被合并——不记墓碑＝删了就复活。"""
+    try:
+        v = json.load(open(_tomb_path(), encoding="utf-8"))
+        return set(v) if isinstance(v, list) else set()
+    except Exception:
+        return set()
+
+
+def _save_tombs(tombs):
+    try:
+        json.dump(sorted(tombs), open(_tomb_path(), "w", encoding="utf-8"),
+                  ensure_ascii=False, indent=1)
+    except Exception:
+        pass
+
+
+def remove_account(name):
+    """删除 OfficeACE 账号：移除凭据文件条目 + 记墓碑（抑制客户端会话复活）。
+    返回 (ok, msg)。"""
+    name = str(name or "").strip()
+    if not name:
+        return False, "缺少账号标识"
+    removed_file, uid = False, ""
+    for path in _acc_paths("officeace_accounts.json"):
+        if not os.path.exists(path):
+            continue
+        try:
+            data = dec_cred(json.load(open(path, encoding="utf-8")))
+        except Exception:
+            continue
+        if not isinstance(data, dict) or name not in data:
+            continue
+        uid = officeace_stable_uid((data.get(name) or {}).get("user_id")) or ""
+        data.pop(name, None)
+        try:
+            tmp = path + ".tmp"
+            json.dump(enc_cred(data), open(tmp, "w", encoding="utf-8"),
+                      ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
+            removed_file = True
+        except Exception:
+            pass
+    tombs = _load_tombs()
+    tombs.add("n:" + name)
+    if uid:
+        tombs.add("u:" + uid)
+    _save_tombs(tombs)
+    return True, ("已删除（客户端会话不会再复活）" if removed_file
+                  else "已删除并加入屏蔽名单（该账号来自客户端会话）")
+
+
 def load_accounts():
     """凭据来源（优先级从高到低）：
        1) 环境变量 OFFICEACE_AK / OFFICEACE_SK / OFFICEACE_STS
@@ -692,9 +809,10 @@ def load_accounts():
     ak = (os.environ.get("OFFICEACE_AK", "") or "").strip()
     sk = (os.environ.get("OFFICEACE_SK", "") or "").strip()
     sts = (os.environ.get("OFFICEACE_STS", "") or "").strip()
-    if ak and sk and sts:
+    if ak and sk:                      # sts 可空 = 永久访问密钥模式
         accs["OfficeACE"] = {"ak": ak, "sk": sk, "sts_token": sts,
                              "project_id": (os.environ.get("OFFICEACE_PROJECT") or "").strip()}
+    tombs = _load_tombs()
     for path in _acc_paths("officeace_accounts.json"):
         if not os.path.exists(path):
             continue
@@ -705,8 +823,14 @@ def load_accounts():
         items = [(str(k), v) for k, v in data.items()] if isinstance(data, dict) else \
             [(str(it.get("name") or "OfficeACE%d" % (i + 1)), it) for i, it in enumerate(data or [])]
         for nm, v in items:
-            if isinstance(v, dict) and v.get("ak") and v.get("sk") and v.get("sts_token"):
+            # sts_token 为空 = 永久访问密钥（IAM 里建的长期 AK/SK），同样要收进来
+            if isinstance(v, dict) and v.get("ak") and v.get("sk"):
                 accs[nm] = v
+                # 真实保存的条目出现 → 自动解除同名/同 uid 墓碑（与 CodeArts 同款）
+                tombs.discard("n:" + nm)
+                _u = officeace_stable_uid(v.get("user_id"))
+                if _u:
+                    tombs.discard("u:" + _u)
     # ③ SQLite 会话（客户端启动时自动刷新，通常最新）—— 按 user_id/同名覆盖
     #    但**更旧的会话不许覆盖库里刚续好的凭据**（2026-10-20：客户端只刷新当前
     #    登录的那个号，另一个号留着一整天前的过期会话；无条件逐字段覆盖 ⇒ 把
@@ -716,6 +840,10 @@ def load_accounts():
         import local_import
         _ok, _m, live = local_import.read_officeace()
         for k, v in (live or {}).items():
+            # 墓碑过滤：用户明确删除过的客户端会话不再复活（按 uid 或键名）
+            _u = officeace_stable_uid(v.get("user_id"))
+            if ("n:" + str(k)) in tombs or (_u and ("u:" + _u) in tombs):
+                continue
             uid = officeace_stable_uid(v.get("user_id"))
             target = k if k in accs else None
             if target is None and uid:
@@ -727,6 +855,8 @@ def load_accounts():
                 target = next(iter(accs))          # 单账号两边键名不一致 → 对齐
             if target is not None:
                 base = accs[target]
+                if _is_permanent(base):
+                    continue        # 永久访问密钥：永不过期，绝不能被客户端的临时会话盖掉
                 if base.get("ak") and exp_epoch(v.get("expires_at")) < \
                         exp_epoch(base.get("expires_at")):
                     continue            # 客户端这条更旧 → 保留库里续好的凭据
@@ -905,6 +1035,82 @@ def _parse_subscription(d):
                           "used": round(lt_used)}}
 
 
+# ────────────────── 后台续期（2026-10-27 性能改造，勿回退）──────────────────
+# 背景：read_account 里同步跑 try_refresh，会把「等 GUI 服务 25s + 直启 ServiceHost 35s
+# + 轮询 SQLite 24s」整段压进一次状态刷新——实测 /api/state?force=1 从 7s 涨到 77.2s；
+# 而失败冷却只有 300s（内存态，后端重启即失效），所以「每 5 分钟慢一次 + 重启后第一次必慢」。
+# 改造：状态读取遇到过期**立即返回占位**，续期丢给后台单飞线程；成功后 _invalidate_state()
+# 把缓存标脏，前端下一次轮询/刷新自动拿到新凭据。签到路径同样不再同步等续期。
+_BG_LOCK = threading.Lock()
+_BG_RUNNING = {}                 # name -> 起跑时刻
+_BG_COOL = {}                    # name -> (冷却截止, 上次结果描述)
+_BG_SEM = threading.Lock()       # 全局单飞：ServiceHost 只能有一个，两个号不许同时拉起
+_BG_COOL_OK = 120                # 续期成功：120s 内不重复拉起
+_BG_COOL_FAIL = _REFRESH_FAIL_COOLDOWN
+
+
+def bg_renew_state(name):
+    """该账号后台续期状态（前端展示 / 文案用）。"""
+    now = time.time()
+    with _BG_LOCK:
+        if name in _BG_RUNNING:
+            return {"running": True, "elapsed": int(now - _BG_RUNNING[name])}
+        until, msg = _BG_COOL.get(name, (0.0, ""))
+    if until > now:
+        return {"running": False, "cool_left": int(until - now), "msg": msg}
+    return {"running": False}
+
+
+def _bg_renew(name, ent):
+    """后台线程：跑完整续期，结束写冷却并把状态缓存标脏。"""
+    ok, msg = False, ""
+    try:
+        with _BG_SEM:
+            ok, msg = try_refresh(name, dict(ent))
+    except Exception as e:
+        ok, msg = False, "后台续期异常：%s" % str(e)[:100]
+    finally:
+        with _BG_LOCK:
+            _BG_RUNNING.pop(name, None)
+            _BG_COOL[name] = (time.time() + (_BG_COOL_OK if ok else _BG_COOL_FAIL),
+                              msg or ("已续期" if ok else "续期失败"))
+        try:
+            from logstore import log
+            log("officeace[%s] 后台续期：%s" % (name, (msg or "")[:110]))
+        except Exception:
+            pass
+        if ok:
+            try:
+                import tasks          # 延迟导入：tasks→registry→platforms 会循环引用
+                tasks._invalidate_state()
+            except Exception:
+                pass
+
+
+def _kick_bg_renew(name, ent):
+    """按需拉起后台续期（同号单飞 + 失败冷却）。True = 已在跑或刚排上。"""
+    now = time.time()
+    with _BG_LOCK:
+        if name in _BG_RUNNING:
+            return True
+        until, _m = _BG_COOL.get(name, (0.0, ""))
+        if until > now:
+            return False
+        _BG_RUNNING[name] = now
+    threading.Thread(target=_bg_renew, args=(name, ent), daemon=True,
+                     name="oa-renew").start()
+    return True
+
+
+def _is_permanent(ent):
+    """永久访问密钥模式：只填了 AK/SK（没有 sts_token）。
+
+    华为云官方口径（AgentArts 认证鉴权）：AK/SK 既可用永久访问密钥，也可用临时访问密钥，
+    **临时**才需要携带 X-Security-Token。永久密钥不需要客户端、不会 2h 过期、也不用每天登录，
+    是「非当前登录号 STS 必定过期」这个死结的正解。"""
+    return bool(ent.get("ak") and ent.get("sk") and not ent.get("sts_token"))
+
+
 def read_account(name, ent):
     # 续期按钮预填用：ent.phone 优先（短信登录时落盘），键名是 11 位手机号时兑底
     _phone = str(ent.get("phone") or (name if name.isdigit() and len(name) == 11 else "") or "")
@@ -912,33 +1118,41 @@ def read_account(name, ent):
              "signed_today": False,
              "credits": {"remain": 0, "total": 0, "used": 0},
              "packages": [], "extra": {"phone": _phone}}
-    if not (ent.get("ak") and ent.get("sk") and ent.get("sts_token")):
-        empty["error"] = "凭据不完整（缺 AK/SK/STS），请点「从本地客户端导入」"
+    if not (ent.get("ak") and ent.get("sk")):
+        empty["error"] = "凭据不完整（缺 AK/SK），请点「从本地客户端导入」或改用永久访问密钥"
         return empty
+    permanent = _is_permanent(ent)
+    if permanent:
+        empty["extra"]["permanent"] = True
 
-    exp = _expired(ent)
+    exp = None if permanent else _expired(ent)
     if exp:
-        # 已过期 → 无人值守续期（起 ServiceHeadless + oc_sid 调 islogin；实测到期后 1~5s 出新票）
-        ok, _m = try_refresh(name, ent)
-        exp = _expired(ent)
-        if exp is True:
-            empty["error"] = ("OfficeACE 凭据已于 %s 过期且自动续期失败：%s"
-                              % ((ent.get("expires_at") or "")[:19], _m))
-            empty["extra"] = {"phone": _phone, "expires_at": ent.get("expires_at"),
-                              "expired": True}
-            return empty
+        # 已过期 → 后台续期，本卡片先给占位（绝不在这里同步等 25+35+24s）
+        _kick_bg_renew(name, ent)
+        st = bg_renew_state(name)
+        if st.get("running"):
+            why = "后台正在自动续期（首次需拉起客户端服务，约 30~60s 后自动更新）"
+        elif st.get("cool_left"):
+            why = "后台续期失败（%s），%d 秒后自动重试" % (
+                (st.get("msg") or "见运行日志")[:50], st["cool_left"])
+        else:
+            why = "已排队后台自动续期，稍后自动更新"
+        empty["error"] = "OfficeACE 凭据已于 %s 过期：%s" % (
+            (ent.get("expires_at") or "")[:19], why)
+        empty["extra"] = {"phone": _phone, "expires_at": ent.get("expires_at"),
+                          "expired": True, "renewing": bool(st.get("running")),
+                          "renew": st}
+        return empty
     st, j = _req(ent, SUB_PATH)
     if st in (401, 403) or (isinstance(j, dict) and "APIG." in str(j.get("error_code", ""))):
-        # 网关拒了 → 续一次再试
-        if try_refresh(name, ent)[0]:
-            st, j = _req(ent, SUB_PATH)
+        # 网关拒了：STS 都没过期就不该再拉客户端（那是 60s+ 的等待），只做后台尝试
         exp = _expired(ent)
-        if st in (401, 403) or (isinstance(j, dict) and "APIG." in str(j.get("error_code", ""))):
-            empty["error"] = ("华为网关鉴权失败且续期无效：%s（若持续失败请打开 OfficeACE "
-                              "客户端重新登录）" % str(j)[:110])
-            empty["extra"] = {"phone": _phone, "expires_at": ent.get("expires_at"),
-                              "expired": exp}
-            return empty
+        queued = _kick_bg_renew(name, ent) if exp is True else False
+        empty["error"] = ("华为网关鉴权失败：%s（若持续失败请打开 OfficeACE 客户端重新登录）"
+                          % str(j)[:110])
+        empty["extra"] = {"phone": _phone, "expires_at": ent.get("expires_at"),
+                          "expired": exp, "renewing": queued}
+        return empty
     if st != 200:
         msg = (j.get("error") if isinstance(j, dict) else None) or str(j)
         empty["error"] = "订阅查询失败（HTTP %s）：%s" % (st, str(msg)[:120])
@@ -980,7 +1194,9 @@ def read_account(name, ent):
         "extra": {
             "phone": _phone,
             "can_sign_in": not claimed,
-            "today_reward": 1000,
+            # 每日签到实发 100 积分（bonus_skus[].points 合计）。原先写死 1000 是
+            # 2026-10-14 首次打通时的活动额，10-27 实测已是 100（卡片一直在报错数）。
+            "today_reward": int(round(info["daily_free"]["total"])) or 100,
             "today_kind": "积分",
             "streak_days": days,
             "today_activities": info["activities"],
@@ -988,6 +1204,7 @@ def read_account(name, ent):
             "expires_at": ent.get("expires_at"),
             "expired": exp,
             "user_id": ent.get("user_id"),
+            "permanent": permanent,
         },
     }
 
@@ -996,23 +1213,36 @@ def read_account(name, ent):
 def run_task(name, ent, task_key):
     if task_key != "checkin":
         return {"ok": False, "msg": "未知任务"}
-    if not (ent.get("ak") and ent.get("sk") and ent.get("sts_token")):
-        return {"ok": False, "msg": "凭据不完整，请先「从本地客户端导入」"}
-    if _expired(ent) is True and not try_refresh(name, ent)[0]:
-        return {"ok": False, "msg": ("OfficeACE 临时凭据已于 %s 过期且自动续期失败，"
-                                     "请打开客户端重新登录" % (ent.get("expires_at") or "")[:19])}
+    if not (ent.get("ak") and ent.get("sk")):
+        return {"ok": False, "msg": "凭据不完整，请先「从本地客户端导入」或改用永久访问密钥"}
+    if not _is_permanent(ent) and _expired(ent) is True and not try_refresh(name, ent, quick=True)[0]:
+        # quick：客户端服务没在跑就直接跳过（不等待/不拉起，签到不卡）；
+        # 同时排一个后台完整续期，续上后卡片与下次签到自动恢复。
+        _kick_bg_renew(name, ent)
+        st = bg_renew_state(name)
+        tail = ("（已排后台续期，约 30~60s 后可重试）" if st.get("running")
+                else ("（后台续期失败：%s）" % (st.get("msg") or "")[:40] if st.get("cool_left")
+                      else "（已排后台续期）"))
+        return {"ok": False, "msg": ("OfficeACE 临时凭据已于 %s 过期%s"
+                                     % ((ent.get("expires_at") or "")[:19], tail))}
 
     # 客户端是带 JSON body 调的；不带 body 时服务端会以 500 + OfficeAce.11020001 应答
     # （那是空 body 的 bug，会被误读成「领取失败」）。所以先带 {} 打，失败再退回无 body。
     st, j = _req(ent, CLAIM_PATH, method="POST", body={})
+    bare_body = False
     if st in (400, 405, 415) or (isinstance(j, dict) and str(j.get("error_code", "")).startswith("APIG")):
         st, j = _req(ent, CLAIM_PATH, method="POST")
+        bare_body = True   # 无 body 兜底：它返回的 11020001 是服务端空 body bug，不是「已领」
 
     code = str(j.get("error_code") or "") if isinstance(j, dict) else ""
     msg = str(j)[:150]
 
-    # ① 服务端明确说「今天已经领过了」——这不是故障，按「今日已签」返回
-    if code == "OfficeAce.11020001" or "已经" in msg or "重复" in msg or "already" in msg.lower():
+    # ① 服务端明确说「今天已经领过了」——这不是故障，按「今日已签」返回。
+    #    11020001 只采信**带 body**调用的应答（无 body 兜底触发的 500+11020001 是
+    #    服务端空 body bug，当成已领会把失败报成成功）；子串匹配仅在 HTTP 200 时做，
+    #    防止「会话已经过期」之类的错误文案误中。
+    if (code == "OfficeAce.11020001" and not bare_body) or \
+            (st == 200 and ("已经" in msg or "重复" in msg or "already" in msg.lower())):
         return {"ok": True, "msg": "今日已领取（服务端提示已领过），明天再来", "state": "already"}
 
     # ② 正常 200

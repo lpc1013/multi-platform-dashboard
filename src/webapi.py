@@ -18,6 +18,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import data_dir
+import errors   # except 兜底分支用 errors.sanitize_client_message——只 from-import 的话 NameError 会让安全网自身崩溃
 from errors import DashboardError, sanitize_client_message
 from registry import PORT, LOCAL_IMPORT_PLATFORMS
 from logstore import log, LOG
@@ -39,7 +40,6 @@ from tasks import (
 from account_service import (
     _wb_store_append, _oauth_save, _dumate_web_save, _lingxi_web_save,
     _trae_oauth_save, _codearts_oauth_save, _officeace_login_save,
-    _teleagent_login_save,
     ensure_identity,
 )
 from platforms._util import exp_epoch as _exp_epoch
@@ -69,7 +69,6 @@ try:
         start_officeace_sms_job as _oauth_start_officeace,
         _officeace_autostart, _officeace_probe, _officeace_exe_path,
     )
-    from oauth_teleagent import start_teleagent_login as _oauth_start_teleagent
     OAUTH_OK = True
 except Exception as _e:
     OAUTH_OK = False
@@ -100,8 +99,9 @@ def _check_host_origin(headers):
         return ok
     if headers.get("Referer"):
         ref = str(headers.get("Referer")).strip().lower()
-        ok = ref.startswith(("http://127.0.0.1:%d/" % PORT, "http://127.0.0.1:%d" % PORT,
-                             "http://localhost:%d/" % PORT, "http://localhost:%d" % PORT))
+        # 只认带「/」的前缀：不带斜杠会让 http://127.0.0.1:PORT.evil.com/ 绕过
+        ok = ref.startswith(("http://127.0.0.1:%d/" % PORT,
+                             "http://localhost:%d/" % PORT))
         return ok
     return True
 
@@ -508,15 +508,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _r_api_progress(self):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        # 聚合模式 ?jobs=a,b,c：一键执行有 10+ 个 job，前端每 450ms 各发一次
+        # 就是 N+1 串行请求（实测一轮 17s 打 160 次）。一次取回全部，省往返也省渲染抖动。
+        multi = (q.get("jobs") or [""])[0]
+        if multi:
+            out = []
+            for jid in [x for x in multi.split(",") if x][:40]:
+                job = JOBS.get(jid)
+                out.append(self._job_view(jid, job) if job else {"job": jid, "missing": True})
+            self._send(200, {"jobs": out})
+            return
         jid = (q.get("job") or [""])[0]
         job = JOBS.get(jid)
         if not job:
             self._send(404, {"error": "job not found"})
         else:
-            self._send(200, {"job": jid, "total": job["total"], "done": job["done"],
-                              "current_name": job["current_name"], "current_task": job["current_task"],
-                              "steps": job["steps"][-12:], "finished": job["finished"],
-                              "error": job["error"], "results": job["results"] if job["finished"] else []})
+            self._send(200, self._job_view(jid, job))
+
+    @staticmethod
+    def _job_view(jid, job):
+        return {"job": jid, "total": job["total"], "done": job["done"],
+                "current_name": job["current_name"], "current_task": job["current_task"],
+                "steps": job["steps"][-12:], "finished": job["finished"],
+                "error": job["error"], "results": job["results"] if job["finished"] else []}
 
     def _r_api_log(self):
         self._send(200, {"log": LOG[-120:]})
@@ -568,7 +582,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self._guard():
             return
         p = urllib.parse.urlparse(self.path).path
-        ln = int(self.headers.get("Content-Length") or 0)
+        try:
+            ln = int(self.headers.get("Content-Length") or 0)   # 畸形头不能冲出 do_POST（连接会无响应中断）
+        except (TypeError, ValueError):
+            ln = 0
         try:
             body = json.loads(self.rfile.read(ln) or b"{}")
         except Exception:
@@ -715,7 +732,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not cookie:
                 self._send(200, {"ok": False, "msg": "DuMate Cookie 不能为空"})
             else:
-                use = _save_cred("baidu_dumate", {"cookie": cookie}, name)
+                rec = {"cookie": cookie}
+                ensure_identity("baidu_dumate", rec)   # 回填稳定身份，重复粘贴不另开新卡
+                use = _save_cred("baidu_dumate", rec, name)
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "lingxi":
@@ -723,7 +742,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not sid:
                 self._send(200, {"ok": False, "msg": "wps_sid 不能为空"})
             else:
-                use = _save_cred("lingxi", {"wps_sid": sid}, name)
+                rec = {"wps_sid": sid}
+                ensure_identity("lingxi", rec)
+                use = _save_cred("lingxi", rec, name)
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "trae":
@@ -787,26 +808,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                   "device_id": (body.get("device_id") or "").strip()}, name)
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
-        elif platform == "tabbit":
-            cookie = (body.get("cookie") or "").strip()
-            if not cookie:
-                self._send(200, {"ok": False, "msg": "Tabbit Cookie 不能为空"})
-            else:
-                from platforms import tabbit as tbt
-                if not tbt.jwt_payload(cookie):
-                    self._send(200, {"ok": False,
-                                     "msg": "Cookie 中未找到 JWT 登录态，"
-                                           "请粘贴 Tabbit 网页版（web.tabbit.com / web.tabbit.ai）登录后的完整 Cookie"})
-                else:
-                    base = (tbt.BASE_INTL if (body.get("region") or "").strip() == "intl"
-                            else tbt.BASE_DOM)
-                    rec = {"cookie": cookie, "base": base}
-                    # 稳定身份回填（同 import_local 路径）：JWT sub 进 user_id，
-                    # 否则身份退化为整串 cookie，换登录态再粘一次就重复建卡
-                    ensure_identity("tabbit", rec)
-                    use = _save_cred("tabbit", rec, name)
-                    _invalidate_state()
-                    self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
+
         elif platform == "doubao":
             cookie = (body.get("cookie") or "").strip()
             if not cookie:
@@ -836,13 +838,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         name = (body.get("name") or "").strip()
         _del_msg = ""
         if platform == "workbuddy":
-            results = _read_json(WB_LOGIN_FILE, [])
-            if isinstance(results, list):
-                new = [it for it in results if not _wb_match(it, name)]
-                removed = len(new) != len(results)
-                _write_json(WB_LOGIN_FILE, new)
-            else:
-                removed = False
+            # 与 save_cred 写侧共用文件锁：无锁读改写会覆盖并发保存的新凭据
+            with cred_store.locked(WB_LOGIN_FILE):
+                results = _read_json(WB_LOGIN_FILE, [])
+                if isinstance(results, list):
+                    new = [it for it in results if not _wb_match(it, name)]
+                    removed = len(new) != len(results)
+                    _write_json(WB_LOGIN_FILE, new)
+                else:
+                    removed = False
         elif platform == "codearts":
             # 墓碑删除：凭据文件条目 + 客户端 vscdb 复活一并抑制（2026-10-09）
             key = (body.get("key") or "").strip()
@@ -850,6 +854,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 _ca = _il.import_module("platforms.codearts")
                 removed, _del_msg = _ca.remove_account(key or name)
+            except Exception as _e:
+                removed, _del_msg = False, "删除异常：%s" % str(_e)[:80]
+        elif platform == "officeace":
+            # 墓碑删除：凭据文件条目 + 客户端会话复活一并抑制（客户端 SQLite 每次
+            # load 都会合并进来，不记墓碑＝删了又回来）
+            key = (body.get("key") or "").strip()
+            import importlib as _il
+            try:
+                _oa = _il.import_module("platforms.officeace")
+                removed, _del_msg = _oa.remove_account(key or name)
             except Exception as _e:
                 removed, _del_msg = False, "删除异常：%s" % str(_e)[:80]
         elif platform in CRED_FILES:
@@ -886,40 +900,47 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif "\n" in new_name or len(new_name) > 40:
             self._send(200, {"ok": False, "msg": "备注名过长或含非法字符"})
         elif platform == "workbuddy":
-            results = _read_json(WB_LOGIN_FILE, [])
-            hit, dup = None, False
-            if isinstance(results, list):
-                for it in results:
-                    if _wb_match(it, name):
-                        hit = it
-                    elif _wb_match(it, new_name):
-                        dup = True
-            if hit is None:
-                self._send(200, {"ok": False, "msg": "未找到该账号"})
-            elif dup and new_name != name:
-                self._send(200, {"ok": False, "msg": "已有同名账号，请换一个备注名"})
-            else:
-                hit["alias"] = new_name
-                _write_json(WB_LOGIN_FILE, results)
+            # 读-查-写全程持文件锁，判定结果在锁内定案、锁外发送
+            with cred_store.locked(WB_LOGIN_FILE):
+                results = _read_json(WB_LOGIN_FILE, [])
+                hit, dup = None, False
+                if isinstance(results, list):
+                    for it in results:
+                        if _wb_match(it, name):
+                            hit = it
+                        elif _wb_match(it, new_name):
+                            dup = True
+                if hit is None:
+                    done = (False, "未找到该账号")
+                elif dup and new_name != name:
+                    done = (False, "已有同名账号，请换一个备注名")
+                else:
+                    hit["alias"] = new_name
+                    _write_json(WB_LOGIN_FILE, results)
+                    done = (True, "已改名为「%s」" % new_name)
+            if done[0]:
                 _invalidate_state()
-                self._send(200, {"ok": True, "msg": "已改名为「%s」" % new_name})
+            self._send(200, {"ok": done[0], "msg": done[1]})
         elif platform in CRED_FILES:
             path = CRED_FILES[platform]
             old_key = (body.get("key") or "").strip() or name
-            data = _read_json(path, {})
-            if not isinstance(data, dict) or old_key not in data:
-                self._send(200, {"ok": False, "msg": "未找到该账号"})
-            elif new_name != old_key and new_name in data:
-                self._send(200, {"ok": False, "msg": "已有同名账号，请换一个备注名"})
-            elif new_name == old_key:
-                self._send(200, {"ok": True, "msg": "名称未变化"})
-            else:
-                # 直接改键名：load_accounts() 以键名作为展示名，各适配器无需改动
-                rec = data.pop(old_key)
-                data[new_name] = rec
-                _write_json(path, data)
+            with cred_store.locked(path):
+                data = _read_json(path, {})
+                if not isinstance(data, dict) or old_key not in data:
+                    done = (False, "未找到该账号")
+                elif new_name != old_key and new_name in data:
+                    done = (False, "已有同名账号，请换一个备注名")
+                elif new_name == old_key:
+                    done = (True, "名称未变化")
+                else:
+                    # 直接改键名：load_accounts() 以键名作为展示名，各适配器无需改动
+                    rec = data.pop(old_key)
+                    data[new_name] = rec
+                    _write_json(path, data)
+                    done = (True, "已改名为「%s」" % new_name)
+            if done[0]:
                 _invalidate_state()
-                self._send(200, {"ok": True, "msg": "已改名为「%s」" % new_name})
+            self._send(200, {"ok": done[0], "msg": done[1]})
         else:
             self._send(200, {"ok": False, "msg": "该平台不支持改名"})
 
@@ -1087,19 +1108,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             out["ok"] = ok
             out["msg"] = msg
             self._send(200, out)
-        elif platform == "teleagent":
-            # TeleAgent 网页登录：弹可见 Chromium 走天翼 upms OAuth → master-auth
-            # 统一登录 → 抓 SPA localStorage 的 console_token/refresh_token。
-            # 手机号可空（填了尽力代填代点发码；滑块/验证码在窗口里人工完成）。
-            try:
-                ok, msg, view = _oauth_start_teleagent(
-                    phone, name, lambda g: _teleagent_login_save(name, g))
-            except Exception as e:
-                ok, msg, view = False, "发起 TeleAgent 登录失败：%s" % str(e)[:150], None
-            out = dict(view or {})
-            out["ok"] = ok
-            out["msg"] = msg
-            self._send(200, out)
+
         elif platform == "officeace":
             # OfficeACE 短信直登：驱动桌面端本地 API（127.0.0.1:3004）完成华为云登录
             try:

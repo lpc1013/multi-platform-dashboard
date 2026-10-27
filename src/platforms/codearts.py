@@ -36,8 +36,9 @@ import json
 import time
 import hmac
 import hashlib
+import threading
 from datetime import datetime, timezone
-from urllib.parse import urlsplit, parse_qsl, quote
+from urllib.parse import urlsplit, parse_qsl, quote, urlencode
 
 try:
     import requests
@@ -84,8 +85,14 @@ def _enc(x):
 
 
 def sign_headers(ak, sk, sts, method, url, body="", extra=None):
-    """与客户端 Signer 类等价的 SDK-HMAC-SHA256 签名；返回完整请求头 dict。"""
-    hdr = {"Content-Type": "application/json", "X-Security-Token": sts}
+    """与客户端 Signer 类等价的 SDK-HMAC-SHA256 签名；返回完整请求头 dict。
+
+    sts 为空 = 使用**永久访问密钥**（IAM 里建的长期 AK/SK）：华为云网关的通用口径是
+    「只有临时访问密钥才需要 X-Security-Token」，永久密钥必须不带该 header——
+    带空值会被判成无效 token（OfficeACE 侧实测：空 token 会直接 401）。"""
+    hdr = {"Content-Type": "application/json"}
+    if sts:
+        hdr["X-Security-Token"] = sts
     hdr.update(COMMON_HDR)
     if extra:
         hdr.update(extra)
@@ -129,8 +136,20 @@ def _req(ent, path, method="GET", query=None, body=None, timeout=25, base=None):
         return r.status_code, {"raw": r.text[:300]}
 
 
+def _is_permanent(ent):
+    """永久访问密钥模式（只有 AK/SK、没有 sts_token）。
+
+    2026-10-27 实测：同一对 IAM 永久 AK/SK 既能调 OfficeACE，也能调 CodeArts
+    （`/v1/ops/delivery` 200；`/v5/caller-identity` 返回的 principal_id 与 OfficeACE
+    里的 user_id 完全一致）。用永久密钥后不再依赖客户端一次性 refresh_token，
+    也没有「1 小时 STS 必过期」的问题。"""
+    return bool(ent.get("ak") and ent.get("sk") and not ent.get("sts_token"))
+
+
 def expired(ent):
-    """临时凭证是否已过期（返回 True/False/None=未知）"""
+    """临时凭证是否已过期（返回 True/False/None=未知）。永久密钥永不过期。"""
+    if _is_permanent(ent):
+        return False
     e = (ent.get("expires_at") or "").strip()
     if not e:
         return None
@@ -248,7 +267,8 @@ def load_accounts():
         items = [(str(k), v) for k, v in data.items()] if isinstance(data, dict) else \
             [(str(it.get("name") or "CodeArts%d" % (i + 1)), it) for i, it in enumerate(data or [])]
         for nm, v in items:
-            if isinstance(v, dict) and v.get("ak") and v.get("sk") and v.get("sts_token"):
+            # sts_token 为空 = 永久访问密钥（IAM 长期 AK/SK），同样要收进来
+            if isinstance(v, dict) and v.get("ak") and v.get("sk"):
                 accs[nm] = v
                 if nm in tombs:
                     tombs = [t for t in tombs if t != nm]
@@ -269,6 +289,8 @@ def load_accounts():
                 if k in tombs:          # 已删除的账号：客户端会话不再导入
                     continue
                 base = accs.get(k) or {}
+                if _is_permanent(base):
+                    continue            # 永久密钥：永不过期，绝不被客户端临时会话盖掉
                 for f in _PRESERVE:
                     if not (v.get(f) or "").strip() and (base.get(f) or "").strip():
                         v[f] = base[f]
@@ -282,10 +304,29 @@ def load_accounts():
     ak = (os.environ.get("CODEARTS_AK", "") or "").strip()
     sk = (os.environ.get("CODEARTS_SK", "") or "").strip()
     sts = (os.environ.get("CODEARTS_STS", "") or "").strip()
-    if ak and sk and sts:
+    if ak and sk:                      # sts 可空 = 永久访问密钥模式
         accs["CodeArts"] = {"ak": ak, "sk": sk, "sts_token": sts,
                             "expires_at": (os.environ.get("CODEARTS_EXPIRES") or "").strip()}
     return accs
+
+
+def save_ak_account(name, ak, sk, source="永久访问密钥（IAM）"):
+    """把一对永久 AK/SK 写进 codearts_accounts.json（sts 留空 = 永久模式）。
+    身份字段（phone/user_id）从旧条目继承，避免覆盖后与客户端会话对不上号。"""
+    ak, sk, name = (ak or "").strip(), (sk or "").strip(), (name or "").strip()
+    if not (ak and sk and name):
+        return False, "需要账号名 + AK + SK 三样"
+    ent = {"ak": ak, "sk": sk, "sts_token": "", "expires_at": "",
+           "host": DEFAULT_HOST, "source": source}
+    try:
+        old = (load_accounts() or {}).get(name) or {}
+        for k in ("user_id", "phone", "region", "user_name"):
+            if old.get(k):
+                ent[k] = old[k]
+    except Exception:
+        pass
+    ok = _persist_entry(name, ent)
+    return ok, ("已按永久访问密钥保存：%s" % name) if ok else "落盘失败"
 
 
 # ───────────────── 自动续期（看板自建会话，DPoP refresh）─────────────────
@@ -335,34 +376,45 @@ def _extract_credentials(j):
     return ak, sk, sts, exp
 
 
+_persist_lock = threading.Lock()   # 凭据文件读改写互斥：并发续期时后写者会用旧快照覆盖前者
+
+
 def _persist_entry(name, ent):
-    """把续期后的凭据回写进 codearts_accounts.json（只动这一个键名）。"""
-    for path in _ACC_FILES:
-        if not os.path.exists(path):
-            continue
-        try:
-            data = dec_cred(json.load(open(path, encoding="utf-8")))
-        except Exception:
-            continue
-        if isinstance(data, dict) and name in data:
-            data[name] = ent
+    """把续期后的凭据回写进 codearts_accounts.json（只动这一个键名）。
+    ⚠ 原子写（tmp + os.replace）+ 全程持锁：RT 用后即换，读-改-写竞争会丢刚轮换的
+    refresh_token（=账号断链），进程中途崩溃则整个文件截断。"""
+    with _persist_lock:
+        for path in _ACC_FILES:
+            if not os.path.exists(path):
+                continue
             try:
-                with open(path, "w", encoding="utf-8") as f:
-                    json.dump(enc_cred(data), f, ensure_ascii=False, indent=1)
-                return True
+                data = dec_cred(json.load(open(path, encoding="utf-8")))
             except Exception:
-                return False
-    # 没有现成文件/键 → 写第一份（ROOT 优先）
-    try:
-        data = {}
-        if os.path.exists(_ACC_FILES[0]):
-            data = dec_cred(json.load(open(_ACC_FILES[0], encoding="utf-8"))) or {}
-        data[name] = ent
-        with open(_ACC_FILES[0], "w", encoding="utf-8") as f:
-            json.dump(enc_cred(data), f, ensure_ascii=False, indent=1)
-        return True
-    except Exception:
-        return False
+                continue
+            if isinstance(data, dict) and name in data:
+                data[name] = ent
+                try:
+                    _atomic_write(path, data)
+                    return True
+                except Exception:
+                    return False
+        # 没有现成文件/键 → 写第一份（ROOT 优先）
+        try:
+            data = {}
+            if os.path.exists(_ACC_FILES[0]):
+                data = dec_cred(json.load(open(_ACC_FILES[0], encoding="utf-8"))) or {}
+            data[name] = ent
+            _atomic_write(_ACC_FILES[0], data)
+            return True
+        except Exception:
+            return False
+
+
+def _atomic_write(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(enc_cred(data), f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
 
 
 def try_refresh(name, ent):
@@ -378,7 +430,7 @@ def try_refresh(name, ent):
                "DPoP": _dpop_jwt(pem, jwk, "POST", STS_TOKEN_URL)}
     except Exception as e:
         return False, "DPoP 材料损坏：%s" % str(e)[:80]
-    body = urllib.parse.urlencode({
+    body = urlencode({
         "client_id": "codearts-agent", "code_verifier": cv,
         "grant_type": "refresh_token", "refresh_token": rt})
     try:
@@ -466,12 +518,18 @@ def _silent_renew_via_browser(name, ent):
     return bool(ok)
 
 
-def _refresh_if_needed(name, ent):
+def _refresh_if_needed(name, ent, allow_browser=True):
     """临期（≤15 分钟）即预刷新保活（不等真过期，避免链路断档）。
     无 refresh_token 材料（OldLogin 票据响应里没有）→ 改用持久浏览器会话静默续登。
+    allow_browser=False（签到路径）：绝不现场拉浏览器（可见窗口 + 40s 回调等待会把
+    签到卡死）——直接按不可用返回，静默续登留给状态读取路径在后台尝试。
     返回凭据当前是否可用：刷新成功/票还活着 → True。"""
+    if _is_permanent(ent):
+        return True                    # 永久密钥：没有过期与续期这回事
     if not (ent.get("refresh_token") or "").strip():
         if expired(ent) is True or _expiring_soon(ent) is True:
+            if not allow_browser:
+                return False
             return _silent_renew_via_browser(name, ent)
         return expired(ent) is not True
     if expired(ent) is True or _expiring_soon(ent) is True:
@@ -529,9 +587,11 @@ def read_account(name, ent):
              "signed_today": False,
              "credits": {"remain": 0, "total": 0, "used": 0},
              "packages": [], "extra": {"phone": _phone}}
-    if not (ent.get("ak") and ent.get("sk") and ent.get("sts_token")):
-        empty["error"] = "凭据不完整（缺 AK/SK/STS），请点「从本地客户端导入」"
+    if not (ent.get("ak") and ent.get("sk")):
+        empty["error"] = "凭据不完整（缺 AK/SK），请点「从本地客户端导入」或改用永久访问密钥"
         return empty
+    if _is_permanent(ent):
+        empty["extra"]["permanent"] = True
 
     exp = expired(ent)
     if not _refresh_if_needed(name, ent):
@@ -622,6 +682,7 @@ def read_account(name, ent):
                              "amount": x.get("benefitAmount")} for x in items
                             if x.get("campaignId") != DAILY_CAMPAIGN_ID][:5],
         "account_id": ent.get("account_id"),
+        "permanent": _is_permanent(ent),
     }
     if cred:
         extra.update({
@@ -637,7 +698,9 @@ def read_account(name, ent):
     return {
         "name": name, "ok": True, "error": None,
         "level": "CodeArts Agent · 华为云",
-        "signed_today": not daily_claimable,
+        # ⚠ daily 条目缺失（活动下线/列表为空）时不知道领没领，报「未签」而非「已签」
+        #   ——旧逻辑 not daily_claimable 会把这种情况误显示成「今日已签」
+        "signed_today": bool(daily) and not daily_claimable,
         "credits": credits,          # 积分（2026-10-22 起模型计费唯一口径）
         "packages": pkgs,
         "extra": extra,
@@ -648,9 +711,9 @@ def read_account(name, ent):
 def run_task(name, ent, task_key):
     if task_key != "checkin":
         return {"ok": False, "msg": "未知任务"}
-    if not (ent.get("ak") and ent.get("sk") and ent.get("sts_token")):
-        return {"ok": False, "msg": "凭据不完整，请先「从本地客户端导入」"}
-    if expired(ent) is True and not _refresh_if_needed(name, ent):
+    if not (ent.get("ak") and ent.get("sk")):
+        return {"ok": False, "msg": "凭据不完整，请先「从本地客户端导入」或改用永久访问密钥"}
+    if not _is_permanent(ent) and expired(ent) is True and not _refresh_if_needed(name, ent, allow_browser=False):
         extra = _SILENT_STATE.get("msg") or ""
         return {"ok": False, "msg": ("CodeArts 凭证已于 %s 过期且自动续期失败%s；"
                                      "请点「续期凭据」重新短信登录一次（会重建浏览器会话）"

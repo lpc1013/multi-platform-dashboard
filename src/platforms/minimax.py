@@ -634,6 +634,41 @@ def _remark_index(items):
     return idx
 
 
+_INFO_CACHE = {}                                   # access_token -> (ts, info|None)
+_INFO_TTL = float(os.environ.get("MINIMAX_INFO_TTL", "300"))
+
+
+def _cached_user_info(tok, mode):
+    """fetch_user_info 的短缓存（2026-10-27 性能改造）。
+
+    背景：`/v1/api/user/info` 是**网络请求**，而 load_accounts() 被
+    tasks._collect_pids / start_job 在「读任何平台之前」串行调用——旧实现每条
+    v2 会话都实打实打一次网络，实测 load_accounts 固定 0.62~0.71s，等于给每次
+    刷新、每次「一键执行」的启动阶段都加一份白等。
+    这里按令牌缓存成功结果 5 分钟；失败只缓存 30s（令牌轮换/客户端刚切换时要能尽快自愈）。"""
+    now = time.time()
+    hit = _INFO_CACHE.get(tok)
+    if hit and now - hit[0] < (_INFO_TTL if hit[1] else min(30.0, _INFO_TTL)):
+        return hit[1]
+    info = fetch_user_info(tok, mode)
+    _INFO_CACHE[tok] = (now, info)
+    if len(_INFO_CACHE) > 64:       # 令牌轮换会堆条目：按时间回收最旧的一批
+        for k, (_t, _v) in sorted(_INFO_CACHE.items(), key=lambda kv: kv[1][0])[:16]:
+            _INFO_CACHE.pop(k, None)
+    return info
+
+
+def _fetch_store_infos(store_recs):
+    """并行反查 v2 会话身份（通常 1~2 条），替代原来的串行 for 循环。"""
+    if not store_recs:
+        return []
+    import concurrent.futures as _cf
+    with _cf.ThreadPoolExecutor(max_workers=min(4, len(store_recs))) as ex:
+        futs = [ex.submit(_cached_user_info, rec["access_token"],
+                          rec.get("auth_mode") or "bearer") for rec in store_recs]
+        return [(rec, fu.result()) for rec, fu in zip(store_recs, futs)]
+
+
 def load_accounts():
     """凭据来源（**令牌新鲜度**优先级从高到低）：
        0) 新版 v2 认证存储 ~/.minimax/auth/<env>/<region>/<clientId>/auth.json
@@ -688,9 +723,7 @@ def load_accounts():
     # ── 0) 新版 v2 认证存储 ────────────────────────────────────────
     cn_by_uid = {u["userID"]: u for u in _cn_config_users() if u.get("userID")}
     store_recs = load_auth_store()
-    store_infos = [(rec, fetch_user_info(rec["access_token"],
-                                         rec.get("auth_mode") or "bearer"))
-                   for rec in store_recs]
+    store_infos = _fetch_store_infos(store_recs)
     # v2 令牌寿命仅 ~1 小时；客户端没在跑时它常已过期 → 身份反查 401 → 账号被判成
     # 匿名，用令牌尾号另立一张卡（同时又被 read_account 静默续期后查到积分，看起来
     # 像健康的「分身」）。单条 v2 会话时用本机长寿命 JWT 反查身份，保证与凭据文件同号归并。
@@ -1052,7 +1085,9 @@ def read_account(name, ent):
                    or json.dumps(sb, ensure_ascii=False)[:80]))
         if "invalid timezone_id" in msg:
             msg = "签名 user_id 为空（请重新「从本地客户端导入」）"
-        if sc in (401, 403) or "invalid" in msg.lower() and mode == "bearer":
+        # ⚠ 加括号：and 优先级高于 or——不括起来时 JWT（mode=token）账号 401 也会
+        #   拼上只对 Bearer 模式成立的 refresh_token 轮换提示，误导排查
+        if (sc in (401, 403) or "invalid" in msg.lower()) and mode == "bearer":
             msg += ("；令牌已失效且自动续期未成功。MiniMax 的 refresh_token 是一次性轮换的"
                     "（用一次换一把、旧的当场作废，被用掉后无法自行恢复）—— 请在右上角"
                     "「添加账号」→「MiniMax」里，用「%s」绑定的手机号重发一次验证码登录" % name)

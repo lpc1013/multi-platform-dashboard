@@ -70,8 +70,10 @@ _unprotect = None
 
 if os.name == "nt":
     try:
-        _crypt32 = ctypes.WinDLL("crypt32")
-        _kernel32 = ctypes.WinDLL("kernel32")
+        # use_last_error=True：否则 ctypes.get_last_error() 返回的是无关陈旧值，
+        # DPAPI 失败时报出的错误码会误导排障
+        _crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+        _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
         class _DATA_BLOB(ctypes.Structure):
             _fields_ = [("cbData", ctypes.c_uint),

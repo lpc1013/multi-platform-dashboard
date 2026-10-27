@@ -93,8 +93,12 @@ class TestTryRefreshGuiAvoidance(unittest.TestCase):
         start.assert_called_once()
         stop.assert_called_once()            # 用完必须回收
 
-    def test_gui_running_but_api_never_up_still_tries_host(self):
-        """GUI 在跑但 25s 都没拉起 API（卡死）→ 才退直启，刷新不永久卡死。"""
+    def test_gui_running_but_api_never_up_never_spawns_host(self):
+        """GUI 在跑但 25s 都没拉起 API（卡死）→ **绝不**直启裸 host（会顶退客户端）。
+
+        2026-10-22 硬化后的不变式：只有「GUI 确认没跑」才允许起裸 host；
+        等待超时也不例外，直接失败返回，完整续期交给后台线程/下一轮重试。
+        （旧断言「超时就退直启」与代码里的不变式冲突，属过期用例。）"""
         with mock.patch.object(po, "_service_up", return_value=False), \
                 mock.patch.object(po, "_gui_running", return_value=True), \
                 mock.patch.object(po, "_service_start",
@@ -104,8 +108,9 @@ class TestTryRefreshGuiAvoidance(unittest.TestCase):
                                   return_value=(True, "ok")), \
                 mock.patch.object(po.time, "sleep", lambda s: None):
             ok, msg = po.try_refresh("hid_x", {"expires_at": ""})
-        self.assertTrue(ok)
-        start.assert_called_once()
+        self.assertFalse(ok)
+        self.assertIn("跳过本次", msg)
+        start.assert_not_called()
 
 
 class TestTryRefreshGuards(unittest.TestCase):

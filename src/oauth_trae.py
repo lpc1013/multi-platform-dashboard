@@ -13,6 +13,11 @@ import urllib.parse
 import http.server
 import re
 
+# 调试落盘 / oauth_status 回传前端的应答 dump：token 类字段只留前 4 位
+_TRAE_SECRET_RE = re.compile(
+    r'("(?:token|refresh_?token|user_?jwt|access_?token|id_?token)"\s*:\s*")([^"]{0,4})[^"]*(")',
+    re.IGNORECASE)
+
 try:
     import requests
 except ImportError:
@@ -360,6 +365,11 @@ class _TraeCBHandler(http.server.BaseHTTPRequestHandler):
 
     @staticmethod
     def _handle(h):
+        # 每个登录任务把 result 挂在自己的 HTTPServer 实例上（srv.result）；
+        # 类属性是全局单份，并发登录时 B 任务启动会把 A 的回调写进 B 的字典
+        result = getattr(h.server, "result", None)
+        if result is None:
+            result = _TraeCBHandler.result
         path = h.path or ""
         q = urllib.parse.urlsplit(path).query
         # 对齐客户端 decodeURIComponent：整体先解一次（qs 自带一次 unescape）
@@ -378,9 +388,9 @@ class _TraeCBHandler(http.server.BaseHTTPRequestHandler):
             #   否则诊断里会显示 "http://127.0.0.1/authorize?"（看起来像端口丢了）
             host = h.headers.get("Host") or ""
             if host:
-                _TraeCBHandler.result.setdefault("raw_url", "http://%s%s" % (host, path))
+                result.setdefault("raw_url", "http://%s%s" % (host, path))
             else:
-                _TraeCBHandler.result.setdefault("raw_url", "http://127.0.0.1%s" % path)
+                result.setdefault("raw_url", "http://127.0.0.1%s" % path)
         except Exception:
             pass
         if not any(k in params for k in _TRAE_CRED_MARKERS):
@@ -388,7 +398,7 @@ class _TraeCBHandler(http.server.BaseHTTPRequestHandler):
             h.end_headers()
             h.wfile.write(b"ok")
             return
-        _TraeCBHandler.result["params"] = params
+        result["params"] = params
         body = ("<meta charset='utf-8'><body style='font-family:sans-serif'>"
                 "<h2>✅ 登录成功</h2><p>凭证已收到，可关闭此页回到看板。</p></body>").encode("utf-8")
         h.send_response(200)
@@ -461,14 +471,20 @@ def _trae_exchange(line, auth_code, verifier, dev, dbg=None):
             return None, "Token 兑换请求异常：%s" % str(e)[:180]
         if isinstance(dbg, dict):
             try:
-                dbg["v1_resp"] = json.dumps(j, ensure_ascii=False)[:2000]
+                # ⚠ v1_resp 经 oauth_status 回传前端：token 值脱敏（只留前 4 位）
+                dbg["v1_resp"] = _TRAE_SECRET_RE.sub(
+                    r'\1\2***\3', json.dumps(j, ensure_ascii=False))[:2000]
                 dbg["v1_status"] = r.status_code
                 dbg["v1_result_keys"] = (sorted(list((j.get("Result") or {}).keys()))
                                          if isinstance(j.get("Result"), dict) else [])
             except Exception:
                 pass
-        print("[Trae 兑换] %s -> HTTP %s %s" % (name, r.status_code,
-                                                json.dumps(j, ensure_ascii=False)[:800]))
+        # ⚠ stdout 日志只留结构（键名）：原样 dump 会把 Token/RefreshToken/UserJwt
+        #   明文写进 backend_run.log 等长期留存的文件
+        print("[Trae 兑换] %s -> HTTP %s keys=%s" % (
+            name, r.status_code,
+            sorted((j.get("Result") or {}).keys())
+            if isinstance(j, dict) and isinstance(j.get("Result"), dict) else "n/a"))
         # ① 客户端结构优先：Result.{Token, RefreshToken, UserJwt, BoundDeviceID, …}
         res = j.get("Result") if isinstance(j, dict) else None
         access = refresh = ""
@@ -784,7 +800,7 @@ def _run_trae_sms_job(job, phone, name, on_success):
     # verifier 对齐客户端 vTe()：base64url(randomBytes(48)) → 64 字符 A-Za-z0-9-_
     verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).rstrip(b"=").decode("ascii")
     # ① 随机端口（对齐客户端 r.listen(0, "127.0.0.1")；不固定 17388，避免与客户端/其它进程混淆）
-    result = _TraeCBHandler.result = {}
+    result = {}   # ⚠ 挂到本任务的 srv 实例（下方 srv.result = result），不再复用类属性
     srv = None
     port = 0
     for _ in range(12):
@@ -799,6 +815,7 @@ def _run_trae_sms_job(job, phone, name, on_success):
         job.update(status="done", finished=True, ok=False,
                    result="无法在本机开启回调监听端口，请稍后重试。")
         return
+    srv.result = result
     job["callback_port"] = port
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
@@ -1021,6 +1038,7 @@ def _run_trae_sms_job(job, phone, name, on_success):
     finally:
         try:
             srv.shutdown()
+            srv.server_close()   # shutdown 只停循环；不 close 的话监听 socket 要等 GC 才释放
         except Exception:
             pass
         try:

@@ -59,13 +59,16 @@ def _run_job(job, flow, on_success):
     interval = flow["interval"]
     job["status"] = "waiting"
     job["result"] = "等待你在网页上完成授权…"
+    err_streak = 0          # 连续轮询异常计数：单次网络抖动不该报废整个授权窗口
     while time.time() < deadline:
         time.sleep(interval)
         state, d = device_poll(flow)
         if state == "pending":
+            err_streak = 0
             continue
         if state == "slow_down":
             interval += 5
+            err_streak = 0
             continue
         if state == "denied":
             job.update(status="done", finished=True, ok=False, result="你在授权网页上点了「拒绝」")
@@ -74,9 +77,15 @@ def _run_job(job, flow, on_success):
             job.update(status="done", finished=True, ok=False, result="授权超时，请重新发起登录")
             return
         if state == "error":
-            job.update(status="done", finished=True, ok=False,
-                       result="授权失败：%s" % json.dumps(d, ensure_ascii=False)[:180])
-            return
+            # ⚠ 单次瞬时错误（网络抖动/瞬时 5xx，poll 侧已标 transient）视同 pending
+            #   继续轮询——否则一次瞬时错误就把还有几分钟有效期的授权窗口判死。
+            #   非 transient（上游明确拒绝）或连续 5 次 error 才判失败。
+            err_streak += 1
+            if not (isinstance(d, dict) and d.get("transient")) or err_streak >= 5:
+                job.update(status="done", finished=True, ok=False,
+                           result="授权失败：%s" % json.dumps(d, ensure_ascii=False)[:180])
+                return
+            continue
         # ok
         grant = {
             "access_token": str(d.get("access_token") or ""),

@@ -57,6 +57,12 @@ try:
 except Exception:
     pass
 
+# ⚠ TLS 校验：默认开启证书验证——短信码 / access_token / refresh_token 在不验证的
+#   HTTPS 链路上可被中间人窃取（=账号接管）。确有自签 CA / 企业代理劫持环境时，
+#   设环境变量 DASHBOARD_TLS_INSECURE=1 关闭验证（影响所有 OAuth 令牌请求）。
+VERIFY_TLS = os.environ.get("DASHBOARD_TLS_INSECURE", "").strip().lower() \
+    not in ("1", "true", "yes")
+
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) MiniMaxCode/3.0.73 Chrome/138.0.7204.251 Safari/537.36")
@@ -138,9 +144,14 @@ def _origin(platform, region="cn", build_env="prod"):
 def _post_form(url, data, timeout=20):
     if requests is None:
         raise RuntimeError("缺少依赖 requests，请先 pip install requests")
-    r = requests.post(url, data=data, timeout=timeout, verify=False,
-                      headers={"Content-Type": "application/x-www-form-urlencoded",
-                               "Accept": "application/json", "User-Agent": UA})
+    try:
+        r = requests.post(url, data=data, timeout=timeout, verify=VERIFY_TLS,
+                          headers={"Content-Type": "application/x-www-form-urlencoded",
+                                   "Accept": "application/json", "User-Agent": UA})
+    except requests.exceptions.SSLError as e:
+        # 证书校验失败要给出可操作出路，而不是让登录莫名失败
+        raise RuntimeError("HTTPS 证书校验失败（%s）；如你的网络确有代理/自签证书，"
+                           "可设环境变量 DASHBOARD_TLS_INSECURE=1 后重启看板" % str(e)[:120])
     try:
         return r.status_code, r.json()
     except Exception:

@@ -67,6 +67,10 @@ TASKS = [
 # 本会话内抽到的中奖记录（API 的 my_prizes 之外，抽奖后立即可见）
 _WIN_LOG = {}
 
+# 「账号级禁止访问」错误文案前缀：read_account 用它短路后续请求
+# （403 时后面两个接口必然同样 403，且 dumate 有同 Cookie 并发风控，少打两个更安全）
+_FORBIDDEN_PREFIX = "DuMate 禁止访问该账号"
+
 
 # ───────────────────────── 请求封装 ─────────────────────────
 def _request(cookie, method, url_path, body=None):
@@ -91,9 +95,21 @@ def _request(cookie, method, url_path, body=None):
             parsed = r.json()
         except Exception:
             parsed = None
-        expired = (r.status_code == 401) or (parsed and parsed.get("code") in (10001, 10006))
-        ok = (200 <= r.status_code < 300) and (not parsed or parsed.get("code") in (0, None) or parsed.get("success") is not False)
+        # ⚠ 10001 与 401/10006 语义不同（2026-10-26 实测）：
+        #   10001「禁止访问」是 DuMate 侧**账号级拒绝**——换新 cookie 重登照样 403，
+        #   归为 expired 会让看板提示「登录态已失效，请重新登录」，用户续期后仍然失效，
+        #   形成无效循环（实测：18084170623 今日新登 BDUSS 仍 403，同 IP 同时刻
+        #   另外 3 个账号 200）。故拆成两个独立标志，文案分开。
+        _code = parsed.get("code") if isinstance(parsed, dict) else None
+        forbidden = (r.status_code == 403) or (_code == 10001)
+        expired = (not forbidden) and ((r.status_code == 401) or (_code == 10006))
+        # ⚠ 旧判定恒真：{"code":500} 的 success 缺省不是 False → ok；200+HTML（parsed=None）
+        #   → not parsed → ok。业务失败/错误页会被当成功报「签到成功」。
+        #   改为：2xx + 必须解析出 JSON + code/success 无失败语义。
+        ok = (200 <= r.status_code < 300) and parsed is not None and \
+            (parsed.get("code") in (0, None) and parsed.get("success") is not False)
         return {"ok": ok, "status": r.status_code, "expired": bool(expired),
+                "forbidden": bool(forbidden),
                 "data": parsed, "raw": (None if parsed is not None else r.text[:300])}
     except Exception as e:
         return {"ok": False, "error": str(e)}
@@ -115,6 +131,15 @@ def _pick(res):
 def _err_of(res):
     if res.get("error"):
         return res["error"]
+    if res.get("forbidden"):
+        # 账号级拒绝：cookie 结构完整（BDUSS/STOKEN/bce-* 齐全）也被拒，
+        # 重新网页登录产出的新 BDUSS 依旧 403 —— 不要再引导用户反复续期。
+        return (_FORBIDDEN_PREFIX + "（HTTP %s · code 10001「禁止访问」）："
+                "服务端拒绝当前登录态，且换新 Cookie 重新登录同样被拒，"
+                "属账号级限制（风控/封禁或会话被顶号）。"
+                "建议改用「📱 从本地客户端导入」（DuMate 桌面端登录该号后导入，"
+                "该路径的登录态由客户端维护），或到 dumate.cn 网页端确认账号状态"
+                % res.get("status"))
     if res.get("expired"):
         return "登录态已失效，请重新登录 dumate.cn 并更新 Cookie"
     d = res.get("data") or {}
@@ -271,6 +296,12 @@ def read_account(name, ent):
     #   必须保持串行；优化空间只在连接复用，勿并行。
     bi, bi_err = _login_bonus_info(cookie)
     signed = bool(bi and bi.get("has_issued"))
+    # 账号级 403：后续接口必然同样被拒，直接返回准确原因（少打两个请求）
+    if bi_err and bi_err.startswith(_FORBIDDEN_PREFIX):
+        return {"name": name, "ok": False, "error": bi_err,
+                "level": "?", "signed_today": signed,
+                "credits": {"remain": 0, "total": 0, "used": 0}, "packages": [],
+                "extra": {"phone": _phone, "remaining_draws": 0, "win_records": []}}
     # 积分
     q, q_err = _quota_overview(cookie)
     if q is None:

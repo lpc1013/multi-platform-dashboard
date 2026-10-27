@@ -32,6 +32,18 @@
 import os
 import sys
 import json
+import time
+import threading
+
+# ⚠ 启动看板.bat 显式 chcp 936：stdout/stderr 被重定向到文件/管道时用 cp936 编码，
+# 而代码里多处直接 print("⚠ …"/"✓ …")——GBK 编不出这些字符会 UnicodeEncodeError，
+# 最重的一处（registry.py 适配器加载失败分支）会让后端直接起不来。
+# 保留控制台原编码，只把编不出的字符换成 \uXXXX 转义：不崩溃、不乱码。
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="backslashreplace")
+    except Exception:
+        pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -102,6 +114,27 @@ def _already_running():
         return False
 
 
+def _keepalive_loop():
+    """凭证保活巡检（借閉 TraeWorkAssistant「定时保活续期」思路 + 华为云官方
+    「缓存 + 临期前刷新」最佳实践）：每隔几小时做一次全量状态采集——
+    各适配器的读取路径本身就会临期续期（CodeArts refresh_token 轮换 / 浏览器静默续登、
+    OfficeACE 经客户端服务刷新 STS）。没有这一拍的话，续期只发生在「有人打开看板」时，
+    几天不开面板凭证照样过期，用户只能天天手动登录。
+    说明：collect_state(force=True) 的采集在锁外进行、完成后带 gen 校验回写，
+    与 SWR/签到后的零散刷新天然互斥，不需要额外的去重锁。"""
+    interval_s = 4 * 3600
+    time.sleep(90)   # 等首轮启动采集完成，别和启动窗口的全量读叠在一起
+    while True:
+        try:
+            t0 = time.time()
+            collect_state(force=True)
+            print("[keepalive] 凭证保活巡检完成，用时 %.1fs，%d 小时后再次巡检"
+                  % (time.time() - t0, interval_s // 3600))
+        except Exception as e:
+            print("[keepalive] 巡检异常（下个周期继续）：%s" % str(e)[:160])
+        time.sleep(interval_s)
+
+
 def main():
     os.chdir(HERE)
     url = "http://127.0.0.1:%d" % PORT
@@ -133,6 +166,8 @@ def main():
     if not PLATFORMS:
         print("⚠ 没有任何平台适配器加载成功，请检查 platforms/ 目录。")
     print("浏览器打开：%s\n" % url)
+    # 凭证保活巡检：临期自动续期（CodeArts/OfficeACE 等长期驻留的关键一拍）
+    threading.Thread(target=_keepalive_loop, daemon=True, name="cred-keepalive").start()
     try:
         Server(("127.0.0.1", PORT), Handler).serve_forever()
     except KeyboardInterrupt:

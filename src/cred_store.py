@@ -59,7 +59,7 @@ __all__ = [
     "cred_store_set", "cred_store_remove",
     "ident_of", "wb_match", "dedupe_store", "name_tail",
     "alloc_account_name", "save_cred",
-    "dumate_stable_uid", "lingxi_stable_uid", "tabbit_stable_uid",
+    "dumate_stable_uid", "lingxi_stable_uid",
     "doubao_stable_uid",
     "officeace_stable_uid", "ensure_identity",
 ]
@@ -91,9 +91,7 @@ CRED_FILES = {
     "zcode": ZCODE_ACCOUNTS_FILE,
     "officeace": OFFICEACE_ACCOUNTS_FILE,
     "codearts": CODEARTS_ACCOUNTS_FILE,
-    "teleagent": TELEAGENT_ACCOUNTS_FILE,
     "workbuddy_ai": WORKBUDDY_AI_ACCOUNTS_FILE,
-    "tabbit": TABBIT_ACCOUNTS_FILE,
     "doubao": DOUBAO_ACCOUNTS_FILE,
 }
 
@@ -127,7 +125,6 @@ IDENT_FIELDS = {
     "teleagent": ("user_id", "token"),
     # 国际版：user_id=Keycloak sub（UUID 主键稳定）；token 会经 refresh 轮换
     "workbuddy_ai": ("user_id", "token"),
-    # ⚠ user_id=JWT sub（Tabbit 账号主键，换 cookie 不变）——cookie 串本身
     #   每次登录都变，绝不能当指纹（重蹈 dumate/lingxi 覆辙）
     "tabbit": ("user_id", "phone", "cookie"),
     # 豆包：user_id=uid_tt/odin_tt（ByteDance 系用户 id，跨登录会话稳定）；
@@ -140,8 +137,8 @@ IDENT_FIELDS = {
 DEFAULT_LABEL = {
     "minimax": "MiniMax", "baidu_dumate": "DuMate", "lingxi": "灵犀",
     "trae": "Trae", "qoder": "Qoder", "zcode": "ZCode",
-    "officeace": "OfficeACE", "codearts": "CodeArts", "teleagent": "TeleAgent",
-    "workbuddy_ai": "WB国际版", "tabbit": "Tabbit", "doubao": "豆包",
+    "officeace": "OfficeACE", "codearts": "CodeArts",
+    "workbuddy_ai": "WB国际版", "doubao": "豆包",
 }
 
 
@@ -286,7 +283,17 @@ def write_json(path, data):
             json.dump(data, fh, ensure_ascii=False, indent=1)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        # ⚠ Windows：并发读者（read_json / 各适配器 load_accounts）持有目标句柄时，
+        #   os.replace 会抛 PermissionError（CPython 的 open 句柄不带 FILE_SHARE_DELETE）。
+        #   占用是瞬态的（读完即释放），短重试穿过即可；不重试的话本次写入整体丢失。
+        for attempt in range(6):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
     finally:
         try:
             if os.path.exists(tmp):
@@ -373,25 +380,6 @@ def officeace_stable_uid(uid):
     return s.split(":")[-1] if s else ""
 
 
-def tabbit_stable_uid(cookie_str):
-    """Tabbit 身份 = cookie 里 JWT 的 sub（账号主键，换 cookie 不变）。
-    与 platforms/tabbit.py::stable_uid 同算法；此处独立实现避免
-    cred_store → platforms 的循环依赖。"""
-    import base64 as _b64
-    import json as _json
-    import re as _re
-    for m in _re.finditer(r"[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-                          str(cookie_str or "")):
-        try:
-            seg = m.group(0).split(".")[1]
-            seg += "=" * (-len(seg) % 4)
-            j = _json.loads(_b64.urlsafe_b64decode(seg))
-        except Exception:
-            continue
-        if isinstance(j, dict) and ("exp" in j or "sub" in j):
-            return str(j.get("sub") or j.get("userId") or j.get("uid") or "").strip()
-    return ""
-
 
 def doubao_stable_uid(cookie_str):
     """豆包身份 = cookie 里的 uid_tt / odin_tt（字节用户主键，换登录不变）。
@@ -425,11 +413,7 @@ def ensure_identity(pid, rec):
             uid = lingxi_stable_uid(rec.get("wps_sid"))
             if uid:
                 rec["user_id"] = uid
-    elif pid == "tabbit":
-        if not str(rec.get("user_id") or "").strip():
-            uid = tabbit_stable_uid(rec.get("cookie"))
-            if uid:
-                rec["user_id"] = uid
+
     elif pid == "doubao":
         if not str(rec.get("user_id") or "").strip():
             uid = doubao_stable_uid(rec.get("cookie"))

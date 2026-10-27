@@ -348,6 +348,21 @@ def _officeace_autostart(wait=45, need_gui=True):
             % ("；".join(notes)[:220], exe))
 
 
+def _officeace_try_logout(base):
+    """退出客户端当前登录（固化用户手动操作，2026-10-25）。
+    客户端已登录别的号时，登录过程中自恢复会话会作废本次 OAuth state
+    （oauth_state_invalid 实证）→ 添加账号必须全新登录，先自动登出。
+    端点逐个试探，App 不支持/未登录时是无害 no-op。"""
+    for ep in ("/api/logout", "/api/login/logout", "/api/login/exit"):
+        try:
+            st, _j = _officeace_api(ep, "POST", {}, timeout=8, base=base)
+            if st == 200:
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def start_officeace_sms_job(phone, name, on_success):
     """OfficeACE 手机号+短信直登：驱动桌面端本地 API 完成华为云 OAuth（App 落盘凭据）。
     客户端没在跑时**自动拉起**（用户 2026-10-08 选定的行为）。
@@ -365,6 +380,10 @@ def start_officeace_sms_job(phone, name, on_success):
             return False, "请填写 11 位手机号（当前：%s）" % (phone or "空"), None
         ok, base, info = _officeace_probe(timeout=5)
         note = ""
+        if ok and _officeace_try_logout(base):
+            # 已自动登出客户端当前会话：添加新号必须全新登录，否则客户端自恢复
+            # 旧会话会作废本次 state（用户不再需要手动去客户端退出登录）
+            note = "已自动退出客户端当前登录（添加新号需全新登录）"
         if not (ok and _officeace_gui_running()):
             # 短信登录的回调（officeclaw://）必须由 GUI 客户端接收。即使 API 已被
             # 看板刷新周期的裸 host 拉起来，也要先把客户端拉起来
@@ -725,9 +744,21 @@ def _run_officeace_sms_job_inner(job, phone, name, on_success):
                                    result="App 要求二次验证（needCode），"
                                           "请在 OfficeACE 窗口里完成后再导入。")
                     else:
-                        job.update(status="done", finished=True, ok=False,
-                                   result="App 交换 code 失败（HTTP %s）：%s"
-                                          % (st2, str(j2)[:160]))
+                        if "state" in str((j2 or {}).get("loginError") or "") + str(j2):
+                            # ⚠ state 无效的高频场景：客户端已登录着另一个号——
+                            #   登录回调由客户端接收，客户端在登录过程中自恢复已有
+                            #   会话/重启登录服务，会把本次 state 作废
+                            job.update(status="done", finished=True, ok=False,
+                                       result=("App 交换 code 失败：state 无效或已过期。"
+                                               "常见原因：OfficeACE 客户端当前登录着另一个账号，"
+                                               "登录过程中客户端自恢复会话/重启登录服务，作废了本次 state。"
+                                               "处理：先在 OfficeACE 客户端「退出登录」，"
+                                               "再回看板点「发送验证码」重新走一遍"
+                                               "（新号登录保存后，看板里原账号的凭据仍保留）。"))
+                        else:
+                            job.update(status="done", finished=True, ok=False,
+                                       result="App 交换 code 失败（HTTP %s）：%s"
+                                              % (st2, str(j2)[:160]))
                     break
                 page.wait_for_timeout(700)
             if not ok_saved and not job.get("finished"):

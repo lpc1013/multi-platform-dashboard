@@ -51,7 +51,8 @@ EP_GWCFG = "/api/v1/gateway/config"
 # 2026-10-22 起这些模型改积分计费，目录仍用于「模型归属判定」
 # （relay 里决定交集名归 CodeArts 还是果办），与计费方式解耦。
 _SEED_BENEFIT = {"deepseek-v4-flash-0731", "deepseek-v4-pro-0813",
-                 "glm-5.3-flash", "deepseek-v4.1-flash"}
+                 "glm-5.3-flash", "deepseek-v4.1-flash",
+                 "deepseek-v4.1-flash-1017"}
 
 CATALOG_TTL = 600          # 模型目录缓存 10 分钟
 CHAT_TIMEOUT = (15, 600)   # 连接 / 读超时（SSE 可能很长）
@@ -129,8 +130,11 @@ def _load_ent():
     if not d:
         raise UpstreamError(503, "CodeArts 账号不存在，请先在看板登录 CodeArts")
     name, ent = _pick_freshest(d)
-    if not (ent.get("ak") and ent.get("sk") and ent.get("sts_token")):
+    if not (ent.get("ak") and ent.get("sk")):
         raise UpstreamError(503, "CodeArts 凭据不完整，请先在看板完成登录")
+    if not cap._is_permanent(ent) and not ent.get("sts_token"):
+        # 既非永久密钥、又缺临时票 → 客户端导入不完整
+        raise UpstreamError(503, "CodeArts 凭据不完整（缺临时票），请重新导入或改用永久 AK/SK")
     if cap.expired(ent) is True:
         raise UpstreamError(
             503, "CodeArts 凭证已于 %s 过期，请到看板「🔄 续期凭据」"
@@ -217,7 +221,8 @@ def _pool_spec(provider):
         import server as srv
         return (lambda: srv._read_json(srv.CRED_FILES.get("codearts"), {})
                 if srv.CRED_FILES.get("codearts") else {},
-                lambda e: bool(e.get("ak") and e.get("sk") and e.get("sts_token"))
+                lambda e: bool(e.get("ak") and e.get("sk"))
+                          and (cap._is_permanent(e) or bool(e.get("sts_token")))
                           and cap.expired(e) is not True,
                 lambda e: e.get("expires_at"), "CodeArts")
     if provider == "officeace":
@@ -1157,7 +1162,7 @@ def oa_model_ids():
 
 
 def _get(ent, url):
-    hdr = cap.sign_headers(ent["ak"], ent["sk"], ent["sts_token"], "GET", url)
+    hdr = cap.sign_headers(ent["ak"], ent["sk"], ent.get("sts_token") or "", "GET", url)
     r = requests.get(url, headers=hdr, timeout=30, verify=True,
                      proxies={"http": None, "https": None})
     if r.status_code != 200:
@@ -1228,16 +1233,21 @@ def _chat_stream(ent, openai_body):
     chat_id = uuid.uuid4().hex
     body = json.dumps(_upstream_body(openai_body, chat_id), ensure_ascii=False)
     url = SNAP + EP_CHAT
-    hdr = cap.sign_headers(ent["ak"], ent["sk"], ent["sts_token"], "POST", url,
-                           body=body, extra={
-                               "Accept": "text/event-stream",
-                               "x-auth-token": ent["sts_token"],
-                               "x-snap-traceid": uuid.uuid4().hex[:16],
-                               "app-id": "CodeAgent3.0",
-                               "is_confidential": "false",
-                               "Chat-Id": chat_id,
-                               "Session-Id": _session_id(chat_id),
-                           })
+    # 永久访问密钥模式（2026-10-27）没有 sts_token：sign_headers 空值即不发
+    # X-Security-Token（临时密钥才要），x-auth-token 同样只在有临时票时带。
+    _sts = ent.get("sts_token") or ""
+    _extra = {
+        "Accept": "text/event-stream",
+        "x-snap-traceid": uuid.uuid4().hex[:16],
+        "app-id": "CodeAgent3.0",
+        "is_confidential": "false",
+        "Chat-Id": chat_id,
+        "Session-Id": _session_id(chat_id),
+    }
+    if _sts:
+        _extra["x-auth-token"] = _sts
+    hdr = cap.sign_headers(ent["ak"], ent["sk"], _sts, "POST", url,
+                           body=body, extra=_extra)
     r = requests.post(url, headers=hdr, data=body.encode("utf-8"),
                       timeout=CHAT_TIMEOUT, verify=True, stream=True,
                       proxies={"http": None, "https": None})
@@ -1246,7 +1256,25 @@ def _chat_stream(ent, openai_body):
     # ⚠ 上游 SSE Content-Type 不带 charset，requests 会按 ISO-8859-1 解码 →
     #   中文乱码（workbuddy.py 踩过的同款坑），必须显式指定 utf-8
     r.encoding = "utf-8"
-    return r.iter_lines(decode_unicode=True)
+    it = r.iter_lines(decode_unicode=True)
+
+    def _closing():
+        # 包一层：流耗尽 / 被关闭（客户端断连、换号、异常）时立即归还上游连接。
+        # 原先裸返回 iter_lines，Response 无引用者负责 close，只能等 GC 回收——
+        # 600s 读超时窗口内会一直占着连接池槽位。
+        try:
+            for ln in it:
+                yield ln
+        finally:
+            try:
+                it.close()
+            except Exception:
+                pass
+            try:
+                r.close()
+            except Exception:
+                pass
+    return _closing()
 
 
 def _sse_error(code, msg):
@@ -1346,10 +1374,13 @@ DSFLASH_STRATEGY = os.environ.get("DSFLASH_STRATEGY", "round_robin").strip() or 
 #     流量均匀分摊到多账号。果办目录里同样有 deepseek-v4.1-flash（交集名在
 #     /v1/models 展示归 CodeArts，但果办网关额度独立，入池扩容量）。
 #   · Tabbit 通道 2026-10-22 移除（上游下架）。
+#   · 2026-10-27：CodeArts 目录新增 deepseek-v4.1-flash-1017（实测可用、并发仍 3），
+#     通道切到 1017。果办网关目录里虽有同名模型但账号无授权（403 ModelArts.81004
+#     "you do not have permission"），故果办仍用 deepseek-v4.1-flash（实测 200）。
 _DSFLASH_CHANNELS = [
     ("wbai", "deepseek-v4.1-flash", 1.0),       # 国际版免费行（每日免费额度）
     ("wbai", "deepseek-v4.1-flash-sg", 1.0),    # 国际版付费行（消耗积分，补并发容量）
-    ("codearts", "deepseek-v4.1-flash", 1.0),   # CodeArts 积分制（每号并发 3）
+    ("codearts", "deepseek-v4.1-flash-1017", 1.0),   # CodeArts 积分制（每号并发 3）
     ("officeace", "deepseek-v4.1-flash", 1.0),  # 果办网关（额度独立，与 CodeArts 互为补充）
 ]
 # 每通道并发上限：取上游硬限制（CodeArts 会话并发 3），其余给宽松上限防本地打爆。
@@ -1475,6 +1506,33 @@ def _dsflash_cool(ch, st, msg):
     _pool_cool(prov, name, m or "瞬时态", sec=60)
 
 
+def _dsflash_release(ch):
+    """归还 DS-Flash 在途计数 + 池内 CodeArts 通道的全局会话槽。"""
+    if ch["prov"] == "codearts":
+        try:
+            _CA_SEM.release()
+        except ValueError:
+            pass   # BoundedSemaphore 双重释放防御
+    with _DSFLASH_CONN_LOCK:
+        _DSFLASH_CONN[ch["key"]] = max(0, _DSFLASH_CONN.get(ch["key"], 0) - 1)
+
+
+def _conn_counted(ch, it, first):
+    """DS-Flash 成功通道的流包装：在途计数（和 CodeArts 会话槽）挂到**整个流**的
+    生命周期，流耗尽/被关闭时才归还。原先在预读首帧的 finally 里就减掉了，
+    几分钟的长流期间计数恒 0，max_conn / least_conn 策略全部失真。"""
+    try:
+        yield first
+        for ln in it:
+            yield ln
+    finally:
+        try:
+            it.close()
+        except Exception:
+            pass
+        _dsflash_release(ch)
+
+
 def _open_dsflash_pool(body):
     """DS-Flash 统一池：多平台 DS4.1-Flash 聚合，负载均衡 + 自动故障转移。
     返回 (acct_label, lines)；全部失败抛 UpstreamError。acct_label=平台/账号，审计可见命中谁。"""
@@ -1492,34 +1550,36 @@ def _open_dsflash_pool(body):
         tried.add(ch["key"])
         b = dict(body)
         b["model"] = ch["model"]
-        it = None
+        # 池内 CodeArts 通道同样受全局 3 会话闸（上游 TM.00001041）——
+        # relay 只对独立 codearts 请求 acquire，dsflash 路由曾完全绕过它，
+        # 高并发下必撞上游并发上限。拿不到槽位按「瞬时忙」跳过换下一通道。
+        if ch["prov"] == "codearts" and not _CA_SEM.acquire(timeout=0):
+            last_err = UpstreamError(429, "CodeArts 并发会话已满（上游限 3），通道暂忙")
+            if retry_err is None and _retryable_err(429, "codearts slot busy"):
+                retry_err = last_err      # 留给 relay 退避重连（槽位释放后能活）
+            continue
+        it, first = None, None
         try:
-            with _DSFLASH_CONN_LOCK:
-                _DSFLASH_CONN[ch["key"]] = _DSFLASH_CONN.get(ch["key"], 0) + 1
             it = _pool_open(ch["prov"], ch["name"], ch["ent"], b)
             # 预读首个 data 帧：账号级/模型行错误通常在首帧返回，此时还没向客户端写字节，
             # 失败可无感换下一个通道（与 _open_pool 同款手法）。SSE 注释行（keep-alive）
             # 跳过，不当成错误帧。
-            first = None
-            try:
-                for ln in it:
-                    if not ln or not ln.strip():
-                        continue
-                    if ln.lstrip().startswith(":"):
-                        continue
-                    first = ln
-                    break
-            except Exception as e:
-                st = getattr(e, "status", None)
-                msg = getattr(e, "message", None) or str(e)
-                _dsflash_cool(ch, st, msg)
-                last_err = UpstreamError(int(st or 502), str(msg)[:200])
-                if retry_err is None and _retryable_err(st, msg):
-                    retry_err = last_err      # 留给 relay 自动重连（并发释放后能活）
-                it = None
-        finally:
-            with _DSFLASH_CONN_LOCK:
-                _DSFLASH_CONN[ch["key"]] = max(0, _DSFLASH_CONN.get(ch["key"], 0) - 1)
+            for ln in it:
+                if not ln or not ln.strip():
+                    continue
+                if ln.lstrip().startswith(":"):
+                    continue
+                first = ln
+                break
+        except Exception as e:
+            st = getattr(e, "status", None)
+            msg = getattr(e, "message", None) or str(e)
+            _dsflash_cool(ch, st, msg)
+            last_err = UpstreamError(int(st or 502), str(msg)[:200])
+            if retry_err is None and _retryable_err(st, msg):
+                retry_err = last_err      # 留给 relay 自动重连（并发释放后能活）
+            _dsflash_release(ch)          # 预读失败：连接作废，归还计数/槽位
+            it = None
         if it is None:
             continue
         if _dsflash_err_kind(first, ch):
@@ -1531,14 +1591,21 @@ def _open_dsflash_pool(body):
                 it.close()
             except Exception:
                 pass
+            _dsflash_release(ch)
             continue
         if first is None:
             _dsflash_cool(ch, None, "空流")
             last_err = UpstreamError(502, "上游返回空流")
             if retry_err is None:
                 retry_err = last_err
+            try:
+                it.close()
+            except Exception:
+                pass
+            _dsflash_release(ch)
             continue
-        return "%s/%s" % (ch["prov"], ch["name"]), itertools.chain([first], it)
+        # 成功：计数/槽位由 _conn_counted 在流耗尽或被关闭时归还
+        return "%s/%s" % (ch["prov"], ch["name"]), _conn_counted(ch, it, first)
     # 全失败：有任一通道只是「瞬时忙」就抛那个错（relay 会退避重连整池）；
     # 全是额度/鉴权类才透传最后一条（重试无意义，如实告诉客户端）。
     raise retry_err or last_err or UpstreamError(503, "DS-Flash 池所有通道均失败")

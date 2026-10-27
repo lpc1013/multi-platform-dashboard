@@ -56,14 +56,32 @@ except ImportError:
 
 PLATFORM = "workbuddy_ai"
 LABEL = "WorkBuddy 国际版"
-# 国际版无国内版那套签到/派猫任务体系；占一个「每日对话」保持看板任务栏可用
-TASKS = [{"key": "chat", "label": "每日对话", "daily": True}]
+# 国际版没有国内版那套「派猫/抽奖」任务体系：
+#   · checkin —— 每日签到（官方活动接口，活动未开启时正常跳过，不视为失败）
+#   · chat    —— 每日活跃（免费模型发一条最小对话；官方「每日活跃奖励 30 积分」
+#                认定标准是当天有对话，社区实测靠这条轻量会话到账）
+TASKS = [{"key": "checkin", "label": "每日签到", "daily": True},
+         {"key": "chat", "label": "每日活跃", "daily": True}]
 
 BASE = "https://www.workbuddy.ai"
 EP_CHAT = "/v2/chat/completions"
 EP_REFRESH = "/v2/plugin/auth/token/refresh"
 EP_RESOURCE = "/v2/billing/meter/get-user-resource"
 EP_CONFIG = "/v3/config"
+# 每日签到（2026-10-27 从客户端 app.asar 还原，接口名 checkin-activity-status/daily-checkin）：
+# 只有「签到活动」开启时才有积分可领；国际版当前常态是 active=false（活动未开启）。
+EP_CHECKIN_STATUS = "/v2/billing/meter/checkin-activity-status"
+EP_CHECKIN_CLAIM = "/v2/billing/meter/daily-checkin"
+# 每日活跃（官方口径：当日由 WorkBuddy/CodeBuddy **客户端**发起有效对话/任务才算活跃，
+# 网页端与第三方 API 调用不计入；奖励次日以 30 分 Bonus Pack 自动到账，无手动领取接口）。
+# 社区（L0NE-6/WorkBuddy-Daily v3.0.8、workbuddy2api #436）实测到的两条可编程链路：
+#   · POST /v2/report                     桌面端 chat_request_send 事件 → 点亮成长中心连登
+#   · POST /console/as/conversations/     网页通道建会话 → 上游「当日活跃」计数只认这一发
+EP_REPORT = "/v2/report"
+EP_STREAK = "/activity/growth/streak"
+EP_WEB_CONV = "/console/as/conversations/"
+WEB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+          "(KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36")
 # 桌面协议直连版本号（buddy-proxy internal/config 默认值；版本过旧可能被通道校验拦）
 IDE_VERSION = "1.119.0"
 PRODUCT_VERSION = "4.9.29177644"
@@ -307,10 +325,153 @@ def _uid_of(tok):
     return str(_jwt_payload(tok).get("sub") or "")
 
 
+def checkin_status(ent, tok=None):
+    """每日签到活动状态（官方 POST /v2/billing/meter/checkin-activity-status）。
+
+    返回规范化 dict；网络/鉴权失败返回 None（调用方按「未知」处理，不硬判失败）。
+    国际版当前常态 active=False（活动未开启），不是错误。
+    """
+    tok = tok or ensure_token(ent)
+    if not tok:
+        return None
+    try:
+        s = requests.Session(); s.trust_env = False
+        r = s.post(BASE + EP_CHECKIN_STATUS, json={}, headers=_headers(tok),
+                   timeout=15, verify=False)
+        if r.status_code != 200:
+            return None
+        d = r.json()
+        if d.get("code") != 0 or not isinstance(d.get("data"), dict):
+            return None
+        t = d["data"]
+        return {"active": bool(t.get("active")),
+                "today_checked_in": bool(t.get("today_checked_in")),
+                "streak_days": int(t.get("streak_days") or 0),
+                "daily_credit": int(t.get("daily_credit") or 0),
+                "today_credit": int(t.get("today_credit") or 0),
+                "is_streak_day": bool(t.get("is_streak_day")),
+                "next_streak_day": int(t.get("next_streak_day") or 0),
+                "streak_bonus_days": int(t.get("streak_bonus_days") or 0),
+                "streak_bonus_credit": int(t.get("streak_bonus_credit") or 0),
+                "total_credits": int(t.get("total_credits") or 0),
+                "start_time": str(t.get("start_time") or ""),
+                "end_time": str(t.get("end_time") or ""),
+                "activity_name": str(t.get("activity_name") or "")}
+    except Exception:
+        return None
+
+
+def claim_checkin(ent, tok=None):
+    """领取每日签到积分（官方 POST /v2/billing/meter/daily-checkin，幂等）。
+
+    返回 (ok, msg, credit, streak_days)。
+    code 10001 的两种语意：「今天已签到」= 正常幂等；「活动未开启」= 平台没活动。
+    """
+    tok = tok or ensure_token(ent)
+    if not tok:
+        return False, "凭据缺失，请从本地客户端导入", 0, 0
+    try:
+        s = requests.Session(); s.trust_env = False
+        r = s.post(BASE + EP_CHECKIN_CLAIM, json={}, headers=_headers(tok),
+                   timeout=20, verify=False)
+        try:
+            d = r.json()
+        except Exception:
+            return False, "签到返回非 JSON：%s" % (r.text or "")[:80], 0, 0
+        if r.status_code == 200 and d.get("code") == 0 and isinstance(d.get("data"), dict):
+            t = d["data"]
+            return (True, "", int(t.get("credit") or 0), int(t.get("streak_days") or 0))
+        msg = str(d.get("msg") or "")[:80]
+        if d.get("code") == 10001 and ("已签" in msg or "already" in msg.lower()):
+            return False, "今天已签到（无需重复领取）", 0, 0
+        if d.get("code") == 10001 and ("未开启" in msg or "过期" in msg):
+            return False, "签到活动未开启（%s）" % msg, 0, 0
+        return False, "签到失败 code=%s %s" % (d.get("code"), msg), 0, 0
+    except Exception as e:
+        return False, "签到请求异常：%s" % str(e)[:70], 0, 0
+
+
+def report_activity(ent, tok=None):
+    """上报一条桌面端形状的 chat_request_send 活跃事件，并回读连登天数。
+
+    返回 (ok, note, streak_days)。官方活动页只认「客户端发起」，这条事件是社区
+    实测能点亮成长中心连登的可编程近似（workbuddy2api #436）。
+    """
+    tok = tok or ensure_token(ent)
+    uid = _uid_of(tok)
+    if not (tok and uid):
+        return False, "缺少有效 token/uid，无法上报活跃", 0
+    now = int(time.time() * 1000)
+    cid = "wbintl-" + uuid.uuid4().hex
+    ev = {"eventCode": "chat_request_send", "timestamp": now, "reportDelay": 0,
+          "mode": "craft", "conversationId": cid, "requestId": cid, "inputLength": 12,
+          "requestModelId": "deepseek-v4.1-flash", "requestModelName": "DeepSeek V4.1 Flash",
+          "isPlan": False, "isAutoExecuteTerminal": False, "isAutoModify": False,
+          "codebaseEnable": False, "maxToken": 0, "maxSteps": 0, "temperature": 0,
+          "maxRetries": 0, "mentionContexts": [], "knowledgeId": [], "knowledgeName": [],
+          "codebaseId": "", "mentionContextCount": 0, "command": "", "expertId": "",
+          "recommendId": "", "skillId": "", "skillCount": 0, "totalCount": 0,
+          "fileUri": "", "presentAt": now, "traceId": "", "rootRequestId": cid,
+          "parentConversationId": cid, "agentName": "default",
+          "agentType": "conversation", "userId": uid}
+    h = _headers(tok)
+    h.update({"X-IDE-Type": "WorkBuddy", "X-IDE-Name": "WorkBuddy AI",
+              "X-IDE-Version": PRODUCT_VERSION, "X-Product": "WorkBuddy AI"})
+    try:
+        s = requests.Session(); s.trust_env = False
+        r = s.post(BASE + EP_REPORT, headers=h, json=[ev], timeout=25, verify=False)
+        d = r.json()
+        if r.status_code != 200 or d.get("code") not in (0, None):
+            return False, "上报失败 HTTP%s code=%s" % (r.status_code, d.get("code")), 0
+    except Exception as e:
+        return False, "上报异常：%s" % str(e)[:70], 0
+    days = 0
+    try:
+        r2 = s.get(BASE + EP_STREAK, headers=h, timeout=20, verify=False)
+        days = int((((r2.json() or {}).get("data") or {}).get("streak") or {}).get("days") or 0)
+    except Exception:
+        pass
+    if days:
+        return True, "活跃已上报（连登 %d 天）" % days, days
+    return True, "活跃已上报", 0
+
+
+def web_conversation(ent, tok=None, models=None):
+    """网页通道建一条带 prompt 的会话（上游「当日活跃」计数只认这一发）。
+
+    免费模型链逐个试；返回 (ok, note)。
+    """
+    tok = tok or ensure_token(ent)
+    uid = _uid_of(tok)
+    if not (tok and uid):
+        return False, "缺少有效 token/uid，无法建网页会话"
+    h = {"Content-Type": "application/json",
+         "Accept": "application/json, text/plain, */*",
+         "User-Agent": WEB_UA, "Origin": BASE, "Referer": BASE + "/app",
+         "Authorization": "Bearer " + tok, "X-User-Id": uid}
+    last = ""
+    for m in (models or WBAI_FREE_ORDER):
+        try:
+            s = requests.Session(); s.trust_env = False
+            r = s.post(BASE + EP_WEB_CONV, headers=h,
+                       json={"prompt": "Hi", "model": m,
+                             "conversationOrigin": "workbuddy-app",
+                             "plugins": [{"name": "weixinpay",
+                                          "marketplace": "codebuddy-builtin"}]},
+                       timeout=40, verify=False)
+            d = r.json()
+            data = d.get("data") if isinstance(d.get("data"), dict) else {}
+            if r.status_code == 200 and d.get("code") in (0, None) and data.get("id"):
+                return True, "网页会话已建（%s）" % m
+            last = "HTTP%s code=%s" % (r.status_code, d.get("code"))
+        except Exception as e:
+            last = str(e)[:70]
+    return False, "网页会话建失败：%s" % (last or "模型链全部未成功")
+
+
 def _headers(tok, stream=False):
     """桌面协议直连头（buddy-proxy BuildProtocolDirectHeaders 还原）。"""
-    h = {
-        "Authorization": "Bearer " + tok,
+    h = {"Authorization": "Bearer " + tok,
         "Content-Type": "application/json",
         "Accept": "text/event-stream" if stream else "application/json, text/plain, */*",
         "X-Requested-With": "XMLHttpRequest",
@@ -681,6 +842,18 @@ def read_account(name, ent):
             now = time.time()
             ex = {"email": (_jwt_payload(tok).get("preferred_username") or ""),
                   "expiring_in_30d": expiring}
+            # 每日签到状态（活动未开启/接口异常 → 不写，卡片按「无签到活动」展示）
+            ck = checkin_status(ent, tok)
+            signed_today = False
+            if ck is not None:
+                signed_today = ck["today_checked_in"]
+                ex["checkin"] = {"active": ck["active"],
+                                 "today_checked_in": ck["today_checked_in"],
+                                 "streak_days": ck["streak_days"],
+                                 "daily_credit": ck["daily_credit"],
+                                 "today_credit": ck["today_credit"],
+                                 "end_time": ck["end_time"],
+                                 "activity_name": ck["activity_name"]}
             pm, trial, tstart = promo_state(ent)
             if pm:
                 ex["promos"] = [{"model": p["model"],
@@ -750,7 +923,7 @@ def read_account(name, ent):
                            "completion_tokens": int(u.get("completion_tokens") or 0)})
             return {"name": name, "ok": True,
                     "level": "intl",
-                    "energy": None, "streak_days": None, "signed_today": False,
+                    "energy": None, "streak_days": None, "signed_today": signed_today,
                     "credits": {"remain": remain, "total": total,
                                 "used": max(0.0, total - remain)},
                     "packages": pkgs,
@@ -784,9 +957,8 @@ def _selfcheck_models():
         return ["deepseek-v4.1-flash", "hy3", "step-5-preview", "hy4-preview-f"]
 
 
-def run_task(name, ent, task_key):
-    if task_key != "chat":
-        return {"ok": False, "msg": "未知任务"}
+def _chat_selfcheck(name, ent):
+    """免费模型链发一条最小对话：既做账号可用性自检，也维持「账号有调用」。"""
     errs = []
     for model in _selfcheck_models():
         try:
@@ -806,15 +978,45 @@ def run_task(name, ent, task_key):
                 if len(txt) > 20:
                     break
             if txt.strip():
-                return {"ok": True, "msg": "已对话（%s 回复：%s…）" % (model, txt.strip()[:20])}
+                return True, "已对话（%s 回复：%s…）" % (model, txt.strip()[:20])
             errs.append("%s：无回复内容" % model)
         except UpstreamErr as e:
             msg = str(e.message or "")[:60]
             if e.status in (401, 403):          # 账号级失效：换模型无意义，直接报
-                return {"ok": False, "msg": "账号鉴权失效 HTTP%s：%s" % (e.status, msg)}
+                return False, "账号鉴权失效 HTTP%s：%s" % (e.status, msg)
             errs.append("%s：HTTP%s %s" % (model, e.status, msg))
         except Exception as e:
             errs.append("%s：%s" % (model, str(e)[:50]))
-    return {"ok": False,
-            "msg": "免费模型链全部失败（%s）——多为当日免费额度耗尽，积分/付费行另计"
-                   % "；".join(errs[:3])}
+    return False, ("免费模型链全部失败（%s）——多为当日免费额度耗尽，积分/付费行另计"
+                   % "；".join(errs[:3]))
+
+
+def run_task(name, ent, task_key):
+    if task_key == "checkin":
+        st = checkin_status(ent)
+        if st is None:
+            return {"ok": False, "msg": "签到状态查询失败（网络或接口异常）"}
+        if not st["active"]:
+            # 活动未开启属平台常态（社区同款结论），不算失败也不发无谓请求
+            return {"ok": True, "msg": "当前没有开启的签到活动（active=false），无需签到"}
+        if st["today_checked_in"]:
+            return {"ok": True, "msg": "今日已签到（连续 %d 天）" % st["streak_days"]}
+        ok, msg, credit, streak = claim_checkin(ent)
+        if ok:
+            return {"ok": True, "msg": "已签到 +%d 积分（连续 %d 天）" % (credit, streak)}
+        return {"ok": False, "msg": msg}
+    if task_key != "chat":
+        return {"ok": False, "msg": "未知任务"}
+    # 每日活跃：官方只认「客户端发起」，30 分 Bonus Pack 次日自动到账（无领取接口）。
+    # 这里按社区实测跑满三条：活跃上报 → 网页会话（上游计数只认它）→ 免费模型保活。
+    parts, ok_any = [], False
+    ok1, n1, _days = report_activity(ent)
+    ok_any = ok_any or ok1
+    parts.append(("✓ " if ok1 else "✗ ") + n1)
+    ok2, n2 = web_conversation(ent)
+    ok_any = ok_any or ok2
+    parts.append(("✓ " if ok2 else "✗ ") + n2)
+    ok3, n3 = _chat_selfcheck(name, ent)
+    ok_any = ok_any or ok3
+    parts.append(("✓ " if ok3 else "✗ ") + n3)
+    return {"ok": ok_any, "msg": "；".join(parts)}

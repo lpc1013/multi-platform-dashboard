@@ -23,7 +23,7 @@ try:
 except Exception:
     pass
 from oauth_common import (
-    DEVICE_GRANT_TYPE, PROVIDERS, UA, _CODE_SEL, _JOBS, _OFFSCREEN_ARGS, _PHONE_SEL, _click_consent, _click_text, _consent_checked, _first_sel, _has_captcha, _job_lock, _login_submitted, _new_job, _origin, _pkce, _post_form, _provider, _pull_window_front, _view, get_job, submit_code,
+    DEVICE_GRANT_TYPE, PROVIDERS, UA, VERIFY_TLS, _CODE_SEL, _JOBS, _OFFSCREEN_ARGS, _PHONE_SEL, _click_consent, _click_text, _consent_checked, _first_sel, _has_captcha, _job_lock, _login_submitted, _new_job, _origin, _pkce, _post_form, _provider, _pull_window_front, _view, get_job, submit_code,
 )
 
 
@@ -129,7 +129,7 @@ def _dumate_fetch_user(cookie_str):
                          headers={"Cookie": cookie_str, "Accept": "application/json",
                                   "Referer": "https://dumate.baidu.com/app",
                                   "User-Agent": UA},
-                         timeout=15, verify=False)
+                         timeout=15, verify=VERIFY_TLS)
         d = r.json()
     except Exception:
         return None

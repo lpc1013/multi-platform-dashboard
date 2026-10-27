@@ -17,6 +17,11 @@ WorkBuddy 看板数据生成器  ->  dashboard_data.json
   获取凭据：在 WorkBuddy-Daily 目录跑  python workbuddy_login.py
 """
 import os, sys, json, time, base64, threading
+
+# TLS 校验开关（与 oauth_common.VERIFY_TLS 同口径）：默认开启证书验证，
+# 设 DASHBOARD_TLS_INSECURE=1 关闭（本模块携带 refresh_token / Bearer，明文链路可被窃取）
+VERIFY_TLS = os.environ.get("DASHBOARD_TLS_INSECURE", "").strip().lower() \
+    not in ("1", "true", "yes")
 from datetime import datetime
 
 try:
@@ -133,7 +138,7 @@ def refresh(rt):
     s = requests.Session()
     s.trust_env = False
     try:
-        r = s.post(REFRESH_URL, json={}, timeout=20, verify=False,
+        r = s.post(REFRESH_URL, json={}, timeout=20, verify=VERIFY_TLS,
                    headers={"X-Refresh-Token": rt, "X-Auth-Refresh-Source": "plugin",
                             "Content-Type": "application/json"})
         d = r.json()
@@ -177,8 +182,8 @@ def sess(tok):
 def getj(s, path, method="GET"):
     url = BASE + path
     try:
-        r = s.get(url, timeout=20, verify=False) if method == "GET" \
-            else s.post(url, json={}, timeout=20, verify=False)
+        r = s.get(url, timeout=20, verify=VERIFY_TLS) if method == "GET" \
+            else s.post(url, json={}, timeout=20, verify=VERIFY_TLS)
         return r.json() if r.status_code == 200 else {}
     except Exception:
         return {}
