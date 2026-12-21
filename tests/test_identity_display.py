@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import sys
 
-import pytest
+import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HAS_NODE = bool(shutil.which("node"))
@@ -83,7 +83,7 @@ class TestDoubaoNickHelpers:
 _FRONT_JS_RE = re.compile(r"(function _isPhoneLike.*?)(?=function miniTagHTML)", re.S)
 
 
-@pytest.mark.skipif(not HAS_NODE, reason="需要 node 校验前端函数")
+@unittest.skipUnless(HAS_NODE, "需要 node 校验前端函数")
 class TestFrontendDisplay:
     """直接跑页面里的真实函数（不是复刻），防止改了 JS 逻辑但没测到。"""
 
