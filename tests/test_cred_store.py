@@ -148,18 +148,18 @@ class IdentityRotationTest(unittest.TestCase):
         ck1 = "BDUSS=aaa; bce-login-accountid=24a678ecAAAA; STOKEN=x1"
         ck2 = "BDUSS=bbb; bce-login-accountid=24a678ecAAAA; STOKEN=x2; BAIDUID=fresh"
         k1 = cs.save_cred("baidu_dumate", {"cookie": ck1, "user_id": "24a678ecAAAA",
-                                           "phone": "18685898566"}, "老名字", self.cf)
+                                           "phone": "13800138000"}, "老名字", self.cf)
         k2 = cs.save_cred("baidu_dumate", {"cookie": ck2, "user_id": "24a678ecAAAA",
-                                           "phone": "18685898566"}, "新昵称", self.cf)
+                                           "phone": "13800138000"}, "新昵称", self.cf)
         self.assertEqual(k1, k2, "cookie 轮换但 user_id 相同 → 必须沿用旧键名")
         self.assertEqual(len(cs.read_json(self.cf["baidu_dumate"], {})), 1)
 
     def test_lingxi_sid_rotation_no_new_card(self):
         s1 = "V02SaaaaXYZ00a43ba6900438f6dec"
         s2 = "V02SbbbbQQQ00abb5bf500438f6dec"   # 换 sid，尾 10 位不变（同一用户）
-        k1 = cs.save_cred("lingxi", {"wps_sid": s1, "phone": "18685898566"},
+        k1 = cs.save_cred("lingxi", {"wps_sid": s1, "phone": "13800138000"},
                           "灵犀", self.cf)
-        k2 = cs.save_cred("lingxi", {"wps_sid": s2, "phone": "18685898566"},
+        k2 = cs.save_cred("lingxi", {"wps_sid": s2, "phone": "13800138000"},
                           "灵犀", self.cf)
         self.assertEqual(k1, k2, "wps_sid 轮换但 phone 相同 → 必须沿用旧键名")
         self.assertEqual(len(cs.read_json(self.cf["lingxi"], {})), 1)

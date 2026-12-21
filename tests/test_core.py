@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 import hashlib
 
@@ -221,8 +222,8 @@ class TestOfficeaceIdentity(unittest.TestCase):
         self.assertEqual((f, v), ("user_id", "01a080ec165be"))
 
     def test_phone_used_when_no_user_id(self):
-        f, v = server._ident_of("officeace", {"ak": "HST3-X", "phone": "18685898566"})
-        self.assertEqual((f, v), ("phone", "18685898566"))
+        f, v = server._ident_of("officeace", {"ak": "HST3-X", "phone": "13800138000"})
+        self.assertEqual((f, v), ("phone", "13800138000"))
 
     def test_same_user_id_different_ak_is_same_identity(self):
         """同 user_id、AK 已轮换（重新导入场景）→ 必须视为同一身份。"""
@@ -305,7 +306,10 @@ class TestMiniMaxV2JwtIdentityFallback(unittest.TestCase):
             self._orig[f] = getattr(mm, f)
         mm.load_auth_store = lambda: [{
             "access_token": "mmoat_000000rMAjWw", "auth_mode": "bearer",
-            "refresh_token": "mmort_x", "expires_at_ms": 1}]
+            # 刚过期 1 小时：不要写成 1970 年。2026-11-05 起「过期 >24h 且查不到身份」
+            # 的死会话会被 load_accounts 直接跳过，那样本用例就测不到 JWT 兜底了。
+            "refresh_token": "mmort_x",
+            "expires_at_ms": int((time.time() - 3600) * 1000)}]
         mm.fetch_user_info = lambda tok, mode="bearer", **kw: None  # 令牌已过期
         mm._cn_config_users = lambda: []
         mm._cred_file_items = lambda: [("一只总柴", {"access_token": "mmoat_saved",

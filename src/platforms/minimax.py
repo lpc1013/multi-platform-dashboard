@@ -82,6 +82,10 @@ RT_BACKUP_FILE = _acc_paths(".minimax_rt_backup.json")[0]
 # 刷新互斥：refresh_token 是一次性的，并发刷新必然有一方拿到 invalid_grant。
 # 同一账号被「/api/state 的并发读取」与「/api/run 的签到」同时刷新是真实存在的场景。
 _REFRESH_LOCK = threading.Lock()
+# 过期会话告警去重：/api/state 每 60s 走一次 SWR 重采，不加抑制会每分钟写一条同样的日志。
+_STALE_WARNED = {}          # 令牌尾号 -> 上次告警 epoch
+_STALE_WARN_LOCK = threading.Lock()
+_STALE_WARN_GAP = 3600.0    # 同一条死会话每小时最多提示一次
 _DEFAULT_UUID = "3548c8fa-9ac2-4a28-8f6b-71ecd88bc048"
 _DEFAULT_DEVICE_ID = "1790426211"
 
@@ -734,6 +738,34 @@ def load_accounts():
         tok = rec["access_token"]
         mode = rec.get("auth_mode") or "bearer"
         info = info or jwt_info
+        # 2026-11-05（勿回退）：v2 令牌寿命仅 ~1h。会话过期超过 24h、身份反查 401、
+        # 本机长寿命 JWT 兜底也拿不到身份时，这是「客户端退出后遗留的死会话」——
+        # 旧逻辑用令牌尾号另建一张匿名卡（MiniMax·XXXXXX），read_account 必然 401，
+        # 看起来像「凭空多出一个坏账号」。实测其 refresh_token 已被轮换作废
+        # （400 invalid_grant: this refresh token can no longer be used），无法自愈。
+        # 判据刻意不调 refresh_grant：RT 是一次性的，探测本身就会把有效 RT 消耗掉。
+        # 仅当凭据文件已有正式账号时才跳过；否则保留错误卡，避免看板变空白。
+        if not info:
+            _ms = rec.get("expires_at_ms")
+            _expired_h = ((time.time() - float(_ms) / 1000.0) / 3600.0) if _ms else 0.0
+            if _expired_h > 24 and cred_items:
+                try:
+                    _tail = tok[-6:]
+                    with _STALE_WARN_LOCK:
+                        _now = time.time()
+                        if _now - _STALE_WARNED.get(_tail, 0) >= _STALE_WARN_GAP:
+                            _STALE_WARNED[_tail] = _now
+                            _warn = True
+                        else:
+                            _warn = False
+                    if _warn:
+                        from logstore import log
+                        log("MiniMax：跳过已过期 %.0f 小时的客户端会话（尾号 %s）— 身份反查失败、"
+                            "RT 通常已轮换作废；请重新打开 MiniMax 客户端登录或走网页授权"
+                            % (_expired_h, _tail))
+                except Exception:
+                    pass
+                continue
         cn = cn_by_uid.get((info or {}).get("user_id", "")) or {}
         nm = ((info or {}).get("sub_name") or cn.get("subUserName")
               or (info or {}).get("name") or cn.get("userName")
@@ -1112,7 +1144,9 @@ def read_account(name, ent):
     lvl = "MiniMax" if (ent.get("user_id") or exp) else "?"
     # 积分明细（积分看板数据源）：失败不影响签到卡，只把 credits_ok 置 False
     cred = fetch_credits(token, uid0, mode)
-    credits = ({"remain": round(cred["total"]), "granted": round(cred["granted"]),
+    # total = 累计发放：前端占比横条按 remain/total 计，缺 total 横条恒为 0 宽（2026-11-24 修复）
+    credits = ({"remain": round(cred["total"]), "total": round(cred["granted"]),
+                "granted": round(cred["granted"]),
                 "used": round(cred["used"]), "count": cred["count"],
                 "nearest_expire_ms": cred["nearest_expire_ms"], "items": cred["items"]}
                if cred.get("ok") else {"remain": 0, "total": 0, "used": 0})

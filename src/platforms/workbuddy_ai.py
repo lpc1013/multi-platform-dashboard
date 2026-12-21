@@ -241,7 +241,15 @@ def import_from_client():
 def load_accounts():
     """凭据文件条目 {键名: ent}。"""
     d = cred_store.read_json(ACCOUNTS_FILE, {}) if cred_store else {}
-    return {str(k): v for k, v in d.items() if isinstance(v, dict) and v.get("token")}
+    out = {str(k): v for k, v in d.items() if isinstance(v, dict) and v.get("token")}
+    # 昵称预热（内存，不落盘）：Keycloak JWT 的 name 声明
+    for _nm, _ent in out.items():
+        if not _ent.get("nickname"):
+            _pl = _jwt_payload(_ent.get("token") or "") or {}
+            _n = str(_pl.get("name") or _pl.get("nickname") or "").strip()
+            if _n:
+                _ent["nickname"] = _n
+    return out
 
 
 def save_accounts(d):
@@ -405,7 +413,7 @@ def report_activity(ent, tok=None):
     cid = "wbintl-" + uuid.uuid4().hex
     ev = {"eventCode": "chat_request_send", "timestamp": now, "reportDelay": 0,
           "mode": "craft", "conversationId": cid, "requestId": cid, "inputLength": 12,
-          "requestModelId": "deepseek-v4.1-flash", "requestModelName": "DeepSeek V4.1 Flash",
+          "requestModelId": "hy4flash-free", "requestModelName": "Hy4 Flash Free",
           "isPlan": False, "isAutoExecuteTerminal": False, "isAutoModify": False,
           "codebaseEnable": False, "maxToken": 0, "maxSteps": 0, "temperature": 0,
           "maxRetries": 0, "mentionContexts": [], "knowledgeId": [], "knowledgeName": [],
@@ -676,9 +684,11 @@ def _model_ids(ent):
     return [m["id"] for m in gw_models(ent)]
 
 
-# 免费行的展示顺序＝auto 链的顺序（与 openai_proxy.WBAI_AUTO_CHAIN 同义，
-# 这里独立写死：平台模块不该反向依赖反代模块）
-WBAI_FREE_ORDER = ["deepseek-v4.1-flash", "hy3", "hy4-preview-f", "step-5-preview"]
+# 低价行的展示顺序＝auto 链的顺序（与 openai_proxy.WBAI_AUTO_CHAIN 同义，
+# 这里独立写死：平台模块不该反向依赖反代模块）。
+# 2026-11-18：旧四个免费行限免到期下线，换成当前实测低价行。
+WBAI_FREE_ORDER = ["hy4flash-free", "hy4flash", "gpt-6-luna",
+                   "glm-5.3-flash", "minimax-m3.1-flash"]
 
 
 def is_free_credit(m):
@@ -840,7 +850,10 @@ def read_account(name, ent):
                 "%Y-%m-%d", time.localtime(time.time() + 30 * 86400)) and p["remain"] > 0)
             # 限免活动倒计时（服务端权威日期）+ 14 天试用剩余（起点=服务端首次使用，客户端同源）
             now = time.time()
-            ex = {"email": (_jwt_payload(tok).get("preferred_username") or ""),
+            _pl = _jwt_payload(tok) or {}
+            ex = {"email": (_pl.get("preferred_username") or ""),
+                  # 昵称（Keycloak 的 name 声明，实测「鹏程 李」）：卡片第一行用它
+                  "nickname": str(_pl.get("name") or _pl.get("nickname") or "").strip(),
                   "expiring_in_30d": expiring}
             # 每日签到状态（活动未开启/接口异常 → 不写，卡片按「无签到活动」展示）
             ck = checkin_status(ent, tok)
@@ -954,7 +967,8 @@ def _selfcheck_models():
         from openai_proxy import WBAI_AUTO_CHAIN as chain
         return list(chain)
     except Exception:
-        return ["deepseek-v4.1-flash", "hy3", "step-5-preview", "hy4-preview-f"]
+        return ["hy4flash-free", "hy4flash", "gpt-6-luna",
+                "glm-5.3-flash", "minimax-m3.1-flash"]
 
 
 def _chat_selfcheck(name, ent):

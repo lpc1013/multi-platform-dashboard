@@ -179,14 +179,29 @@ def sess(tok):
         return s
 
 
-def getj(s, path, method="GET"):
+def getj_ex(s, path, method="GET", timeout=20):
+    """同 getj，但把 HTTP 状态码一并返回：(status, json)。
+
+    2026-11-04 新增：旧 getj 把非 200（尤其 401 登录态失效）压成 {}，上层只能看到
+    "字段缺失"→ 列表页显示「状态未知」/0 积分，把「凭据过期」伪装成「功能异常」。
+    需要区分「接口报错」与「没有数据」的调用方用本函数。
+    网络异常返回 (-1, {})。
+    """
     url = BASE + path
     try:
-        r = s.get(url, timeout=20, verify=VERIFY_TLS) if method == "GET" \
-            else s.post(url, json={}, timeout=20, verify=VERIFY_TLS)
-        return r.json() if r.status_code == 200 else {}
+        r = s.get(url, timeout=timeout, verify=VERIFY_TLS) if method == "GET" \
+            else s.post(url, json={}, timeout=timeout, verify=VERIFY_TLS)
+        try:
+            body = r.json()
+        except Exception:
+            body = {}
+        return r.status_code, (body if isinstance(body, dict) else {})
     except Exception:
-        return {}
+        return -1, {}
+
+
+def getj(s, path, method="GET"):
+    return getj_ex(s, path, method)[1]
 
 
 REFILL_GAP_SEC = 2 * 24 * 3600      # 判定"循环包"的阈值：扣减截止时间比周期结束晚 2 天以上

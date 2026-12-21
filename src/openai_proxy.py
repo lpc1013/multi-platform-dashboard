@@ -40,6 +40,11 @@ import requests
 import platforms.codearts as cap
 import platforms.officeace as oac
 import platforms.workbuddy_ai as wai
+import platforms.qwenwork as qwk
+import platforms.tabbit as tbb
+import platforms.raccoon as rcn
+import platforms.lingxi as lxn      # WPS 灵犀（2026-12-21 接入 agent-runtime 反代）
+import quota_rank                    # 积分到期调度（免费优先 / 先到期先用）
 
 SNAP = "https://snap-access.cn-north-4.myhuaweicloud.com"
 OPENGW = "https://opengw.developer.huaweicloud.com"
@@ -66,8 +71,14 @@ _catalog = {"ts": 0.0, "builtin": [], "benefit": set()}
 # 若设置 DASHBOARD_PROXY_API_KEY，则 /v1/* 必须带 Authorization: Bearer <key>——
 # 为将来放开局域网监听预留开关。限流防失控客户端把每日免费额度瞬间打光。
 PROXY_API_KEY = os.environ.get("DASHBOARD_PROXY_API_KEY", "").strip()
-RATE_PER_MIN = max(1.0, float(os.environ.get("DASHBOARD_PROXY_RATELIMIT", "60") or 60))
-BURST = max(1.0, float(os.environ.get("DASHBOARD_PROXY_BURST", "30") or 30))
+# 2026-12-21：本地令牌桶默认值原为 60/min（burst 30）——这对「单客户端」是合理的防呆，
+# 但对「把反代当多 agent 共享网关、目标是上百并发」的场景是**硬天花板**：整条 ds-flash
+# 池的真实上游容量（CodeArts 3×账号数 / 果办 16 / 国际版 64…）远大于 60/min，
+# 而令牌桶在进入池调度之前就把请求 429 打回客户端（"本地代理限流"），等于把资源锁死。
+# 现改为默认近乎不设限（真正限流交给各通道 _DSFLASH_MAX_CONN 的上游硬上限）。
+# 需要节流时用环境变量显式设置 DASHBOARD_PROXY_RATELIMIT / DASHBOARD_PROXY_BURST。
+RATE_PER_MIN = max(1.0, float(os.environ.get("DASHBOARD_PROXY_RATELIMIT", "100000") or 100000))
+BURST = max(1.0, float(os.environ.get("DASHBOARD_PROXY_BURST", "10000") or 10000))
 _rl_lock = threading.Lock()
 _rl = {"tokens": BURST, "ts": time.time()}
 
@@ -89,6 +100,11 @@ def gate(handler):
     if PROXY_API_KEY:
         import hmac as _hmac
         auth = str(handler.headers.get("Authorization") or "")
+        if not auth:
+            # Anthropic 客户端（Claude Code / Anthropic SDK）用 x-api-key，不带 Bearer
+            _k = str(handler.headers.get("x-api-key") or "")
+            if _k:
+                auth = "Bearer %s" % _k
         if not _hmac.compare_digest(auth, "Bearer %s" % PROXY_API_KEY):
             handler._send(401, {"error": {
                 "message": "Invalid API key。后端设置了 DASHBOARD_PROXY_API_KEY，"
@@ -158,10 +174,87 @@ WBAI_PREFIX = "wb:"
 DSFLASH_MODEL = "ds-flash"
 DSFLASH_ALIASES = {"ds-flash", "ds4.1-flash", "ds4.1flash", "deepseek-v4.1-flash"}
 
+# ── 全局模型命名（2026-12-01 用户定案）────────────────────────────────────
+# 每个上游的模型统一加「两位大写平台前缀 + 连字符」，一眼看出走哪条上游：
+#   WB-ds4.1flash / CA-glm-5.2 / OA-kimi-k2.6 / QW-deepseek-flash
+# 旧写法（裸名走 CodeArts、`wb:` 走国际版、ds-flash 走统一池）**全部保留可用**，
+# 只是不再出现在 /v1/models 与面板目录里——目录只列新命名，避免两套名字并存。
+# Tabbit 2026-12-01 由用户定案「不接入反代池」，故不占前缀（原来那个 TB- 已下线）。
+MODEL_PREFIX = {"codearts": "CA", "officeace": "OA", "wbai": "WB",
+                "qwenwork": "QW", "raccoon": "RX", "lingxi": "LX"}
+PREFIX_PROV = {v: k for k, v in MODEL_PREFIX.items()}
+PROV_CN_SHORT = {"codearts": "CodeArts", "officeace": "果办", "wbai": "WB国际",
+                 "qwenwork": "千问办公", "raccoon": "小浣熊", "lingxi": "灵犀",
+                 "dsflash": "DS-Flash 池"}
+# ds4.1flash 这类短别名在各平台的落点（用户最常敲的名字，必须每个平台都能命中）
+DSFLASH_BY_PROV = {"codearts": "deepseek-v4.1-flash-1017",
+                   "officeace": "deepseek-v4.1-flash",
+                   # 2026-12-21：WB 国际版限免行（x0.00，活动至 2027-01-01）回归 → 显式
+                   # `WB-ds4.1flash` 指向免费行（免费优先）；被限流时 _wbai_chain 的
+                   # WBAI_PAID_ALIAS 会退到 -sg 付费行。
+                   "wbai": "deepseek-v4.1-flash",
+                   "qwenwork": "deepseek-flash",
+                   # 小浣熊的 DS 行名带快照日期后缀，不能硬编码；交给适配器
+                   # （rcn.chat_stream）在拿到账号后按目录运行时解析。
+                   "raccoon": "@deepseek",
+                   # 灵犀同理：DS 行名带快照日期后缀（deepseek-v4.1-flash-1214），
+                   # 交给适配器（lxn.chat_stream）按该号目录运行时解析。
+                   "lingxi": "@deepseek"}
+
+
+def global_name(prov, model):
+    """('wbai','glm-5.2') → 'WB-glm-5.2'；未知上游原样返回。"""
+    p = MODEL_PREFIX.get(str(prov or ""))
+    m = str(model or "").strip()
+    if not p or not m:
+        return m
+    return p + "-" + m
+
+
+def split_global(model):
+    """'WB-ds4.1flash' → ('wbai','deepseek-v4.1-flash')；非全局名 → (None, 原名)。
+
+    只认 MODEL_PREFIX 表里的两位字母，其余一律当普通模型名（`glm-5.2` 的 `gl` 不是
+    前缀，`hy4-preview-f` 第三位不是连字符，都不会被误判）。
+    """
+    m = str(model or "").strip()
+    if len(m) > 3 and m[2] == "-" and m[:2].upper() in PREFIX_PROV:
+        prov = PREFIX_PROV[m[:2].upper()]
+        bare = m[3:].strip()
+        if bare.lower() in DSFLASH_ALIASES and prov in DSFLASH_BY_PROV:
+            bare = DSFLASH_BY_PROV[prov]
+        return prov, bare
+    return None, m
+
+
+def bare_model(model):
+    """剥掉任何形式的平台前缀，返回上游真实模型名（兼容 `wb:` 旧写法）。"""
+    prov, bare = split_global(model)
+    if prov:
+        return bare
+    m = str(model or "").strip()
+    if m.lower().startswith(WBAI_PREFIX):
+        return m[len(WBAI_PREFIX):]
+    return m
+
+
+def tabbit_model(model):
+    """模型名是否仍指向 Tabbit（`TB-xxx` / `tb:xxx`，大小写不敏感）。
+
+    2026-12-01 用户定案：Tabbit 不接入反代池，账号管理/额度/签到保留。
+    这里只做识别——命中的请求由 relay 直接 400 说清楚，不再丢给 CodeArts
+    撞 TM.000010051「无权调用该模型」（那会被误读成模型不存在）。
+    """
+    ml = str(model or "").strip().lower()
+    return ml.startswith("tb:") or ml.startswith("tb-")
+
 
 def route_of(model):
     m = str(model or "").strip()
     ml = m.lower()
+    prov, _bare = split_global(m)
+    if prov:
+        return prov
     if ml in DSFLASH_ALIASES:
         return "dsflash"
     if ml.startswith(WBAI_PREFIX):
@@ -193,9 +286,13 @@ def _wbai_ent():
 # 规则：同平台账号按「未冷却优先 + 有效期新→旧」排序；每个请求先试第一个号，
 # 命中「额度耗尽 / 鉴权失效 / 429」即冷却该号（30 分钟）并自动换下一个。
 # 换号判定发生在「首个 chunk 到达之前」，不会重复输出、客户端完全无感。
-# 覆盖：codearts / officeace / wbai（Tabbit / TeleAgent 2026-10-22 下架）。
+# 覆盖：codearts / officeace / wbai / qwenwork；tabbit 仅供额度面板（不参与反代）。
 _POOL_COOL = {}
 _POOL_COOL_SEC = 1800
+# CodeArts 并发上限（TM.00001041）的短冷却窗口。上游「每号并发会话 3」在流结束后
+# 并非立即释放——实测约 75s 后才腾出会话槽；旧值 60s 短于释放窗口，冷却一到期就
+# 再撞同一号，日志高频复现（11-18 13:50 连续 4 次）。提到 90s 覆盖释放窗口。
+_CA_CONC_COOL = 90
 _POOL_LOCK = threading.Lock()
 
 _POOL_SWITCH_HINTS = ("额度", "余额", "配额", "次数已用尽", "已达上限", "不足",
@@ -204,13 +301,13 @@ _POOL_SWITCH_HINTS = ("额度", "余额", "配额", "次数已用尽", "已达�
 
 
 def _exp_key(v):
-    """有效期统一成 epoch 秒（兼容 ISO 字符串 / 毫秒 / 秒）。"""
-    if isinstance(v, (int, float)):
-        return float(v) / 1000.0 if v > 1e11 else float(v)
-    s = str(v or "")
+    """有效期统一成 epoch 秒（兼容 ISO 字符串 / 毫秒 / 秒）。
+    ⚠ 2026-12-21 修复：旧实现只认 `%Y-%m-%d %H:%M` 一种格式，WB国际的
+    `2026-12-31 23:59:59`、OfficeACE 的 `...T23:59:59.000Z`、灵犀的 `+08:00` 全部解析成
+    0.0 → 「按到期先后排序」根本排不动。改走 quota_rank.parse_expire（多格式覆盖）。"""
     try:
-        import datetime
-        return datetime.datetime.strptime(s[:19], "%Y-%m-%d %H:%M").timestamp()
+        import quota_rank
+        return quota_rank.parse_expire(v)
     except Exception:
         return 0.0
 
@@ -232,13 +329,39 @@ def _pool_spec(provider):
         return (oac.load_accounts,
                 lambda e: oac._expired(e) is not True,
                 lambda e: e.get("expires_at"), "OfficeACE")
+    if provider == "qwenwork":
+        # 千问办公：凭据来自本地客户端 auth-v2.dat（DPAPI+AES-GCM）或手动 token。
+        # 只有 token 才算可用；refresh 失效由适配器在 401 时兜底换号。
+        return (qwk.load_accounts,
+                lambda e: bool((e.get("token") or "").strip()),
+                lambda e: e.get("expires_at"), "千问办公")
+    if provider == "tabbit":
+        # Tabbit：凭据是浏览器 Cookie（登录态 JWT）。**仅供账号/额度/签到面板**使用
+        # （`/api/pool_quota?provider=tabbit`）；2026-12-01 起不参与反代路由与 DS 池。
+        return (tbb.load_accounts,
+                lambda e: bool((e.get("cookie") or "").strip())
+                          and tbb.expired(e) is not True,
+                lambda e: tbb.token_exp(e), "Tabbit")
+    if provider == "raccoon":
+        # 商汤小浣熊：网页会话 JWT（+ 手机号密码自动重登）。有 token 或可重登即算可用。
+        return (rcn.load_accounts,
+                lambda e: bool((e.get("token") or e.get("refresh_token") or "").strip()
+                               or ((e.get("phone") or "").strip() and (e.get("password") or "").strip())),
+                lambda e: e.get("expires_at") or "", "小浣熊")
+    if provider == "lingxi":
+        # WPS 灵犀：wps_sid Cookie（无 OAuth、无 refresh，失效只能客户端重登再导入）。
+        # 有 sid 即算可用；sid 失效由 401 触发冷却换号。
+        return (lxn.load_accounts,
+                lambda e: bool((e.get("wps_sid") or "").strip()),
+                lambda e: e.get("expires_at") or "", "WPS 灵犀")
     return (wai.load_accounts,
             lambda e: bool(e.get("token") or e.get("refresh_token")),
             lambda e: e.get("expires_at"), "WorkBuddy 国际版")
 
 
 def _pool_status(provider):
-    """池概况（/api/proxy_info 前端展示用）：账号名单 + 冷却剩余秒。只读不打上游。"""
+    """池概况（/api/proxy_info 前端展示用）：账号名单 + 冷却剩余秒 + 停用名单。
+    只读不打上游。"""
     load, ok, exp, label = _pool_spec(provider)
     try:
         accs = load() or {}
@@ -249,11 +372,13 @@ def _pool_status(provider):
         cool = {k: int(v - now) for k, v in
                 (_POOL_COOL.get(provider) or {}).items() if v > now}
     names = sorted(accs.keys()) if isinstance(accs, dict) else []
-    return {"n": len(names), "names": names, "cool": cool}
+    return {"n": len(names), "names": names, "cool": cool,
+            "disabled": sorted(disabled_names(provider))}
 
 
 def _pool_ents(provider):
-    """该平台可用账号，未冷却在前、有效期新→旧。全部不可用时报 503。"""
+    """该平台可用账号，未冷却在前、有效期新→旧。全部不可用时报 503。
+    用户停用（_POOL_DISABLED）的账号在这里被剔除——反代完全看不见它。"""
     load, ok, exp, label = _pool_spec(provider)
     try:
         accs = load() or {}
@@ -265,11 +390,14 @@ def _pool_ents(provider):
     now = time.time()
     with _POOL_LOCK:
         cool = {k for k, v in (_POOL_COOL.get(provider) or {}).items() if v > now}
+    disabled = disabled_names(provider)
 
     valid, bad = [], 0
     for n, e in accs.items():
         if not isinstance(e, dict):
             continue
+        if n in disabled:
+            continue            # 用户停用：不进池（但额度面板照常能看到）
         try:
             usable = bool(ok(e))
         except Exception:
@@ -279,6 +407,9 @@ def _pool_ents(provider):
         else:
             bad += 1
     if not valid:
+        if disabled and len(disabled) >= len([x for x in accs if isinstance(accs[x], dict)]):
+            raise UpstreamError(503, "%s 的所有账号均已被手动停用（反代开关全关），"
+                                     "请到反代面板勾选启用" % label)
         raise UpstreamError(503, "%s 的 %d 个账号全部不可用（已过期或凭据不完整），"
                                  "请在看板重新登录/导入" % (label, bad or len(accs)))
 
@@ -307,7 +438,8 @@ def _pool_cool(provider, name, why, sec=None):
 def _pool_switchable(provider, status, msg):
     """该错误是否值得换号（账号级硬限），而不是模型/参数问题。
     TM.00001041（并发上限）也换号：每号并发配额独立，换号立即可用；
-    配额是瞬时态，配合 60s 短冷却（见 _open_pool），全号都满时外层再退避重试。"""
+    配额是瞬时态，配合 _CA_CONC_COOL（90s，覆盖上游约 75s 会话释放窗口，见
+    _open_pool）短冷却，全号都满时外层再退避重试。"""
     m = str(msg or "")
     if status in (401, 403, 429):
         return True
@@ -360,6 +492,19 @@ def _pool_open(provider, name, ent, body):
         return _chat_stream(ent, body)
     if provider == "officeace":
         return oac.chat_stream(ent, body)
+    if provider == "qwenwork":
+        # 签名由本机 Node sidecar 完成（官方 wasm），失败时抛 503 —— 池会跳过该通道
+        return qwk.chat_stream(ent, body, name=name)
+    if provider == "raccoon":
+        # 小浣熊：标准 OpenAI 形状，mod 把上游模型名回写为请求名
+        return rcn.chat_stream(ent, body, name=name)
+    if provider == "lingxi":
+        # 灵犀：三步握手 + 私有 SSE → 标准 OpenAI chunk（适配器内完成翻译）。
+        # 哨兵 @deepseek 按该号目录解析真实 DS 行名（带快照日期后缀）。
+        b = dict(body)
+        if str(b.get("model") or "").strip() == "@deepseek":
+            b["model"] = lxn.resolve_dsflash_model(ent, name) or ""
+        return lxn.chat_stream(ent, b, name=name)
     # wbai
     b = dict(body)
     mb = str(b.get("model") or "").strip()
@@ -382,10 +527,16 @@ def _open_pool(provider, openai_body):
         except Exception as e:
             st = getattr(e, "status", None)
             msg = getattr(e, "message", None) or str(e)
+            # 灵犀请求体类错误（内容审核拦截 / 参数形状错误 / 工具声明非法触发 AIError）：
+            # 这是「这次请求」的问题，不是账号问题，换号重试同一句仍会失败。
+            # 直接如实透传 400，**不冷却账号、不换号**——否则一次请求形状问题就会把
+            # 好账号打成冷却 60s，表现为「灵犀动不动就冷却」。
+            if provider == "lingxi" and (st == 400 or getattr(e, "kind", "") == "request"):
+                raise UpstreamError(400, str(msg)[:200])
             if st is not None and _pool_switchable(provider, st, msg):
                 # 并发上限是瞬时态：60s 短冷却跳过即可，别拉黑 30 分钟
-                short = "TM.00001041" in str(msg) or "并发会话" in str(msg)
-                _pool_cool(provider, name, msg, sec=60 if short else None)
+                conc = "TM.00001041" in str(msg) or "并发会话" in str(msg)
+                _pool_cool(provider, name, msg, sec=_CA_CONC_COOL if conc else None)
                 last_err = UpstreamError(int(st), str(msg))
                 continue
             if isinstance(e, UpstreamError):
@@ -403,9 +554,11 @@ def _open_pool(provider, openai_body):
         except Exception as e:
             st = getattr(e, "status", None)
             msg = getattr(e, "message", None) or str(e)
+            if provider == "lingxi" and (st == 400 or getattr(e, "kind", "") == "request"):
+                raise UpstreamError(400, str(msg)[:200])
             if st is not None and _pool_switchable(provider, st, msg):
-                short = "TM.00001041" in str(msg) or "并发会话" in str(msg)
-                _pool_cool(provider, name, msg, sec=60 if short else None)
+                conc = "TM.00001041" in str(msg) or "并发会话" in str(msg)
+                _pool_cool(provider, name, msg, sec=_CA_CONC_COOL if conc else None)
                 last_err = UpstreamError(int(st), str(msg))
                 continue
             last_err = UpstreamError(502, str(msg)[:200])
@@ -447,25 +600,30 @@ def _open_wbai(openai_body):
 
 
 # ── 国际版：模型优先级 + 免费额度优先 + 行级限流回退 ─────────────────
-# 经验来自 GitHub XDTrees/dsh-xdpool：
+# 经验来自 GitHub XDTrees/dsh-xdpool / shawnheng80/workbuddy2api-hub：
 #   · 账号池 priority 模式（先用完一个号再换下一个）
-#   · 上游按「模型行」限流：免费行被 429 时，同名付费行通常还通
-#     （deepseek-v4.1-flash → deepseek-v4.1-flash-sg）
+#   · 上游按「模型行」限流：低价行被 429 时，同名付费行通常还通
 #   · 模型目录带倍率，0 倍率/限免的优先用
-# 用户策略（2026-10-19 定，2026-10-20 改）：auto 只走目录里 x0.00 的四个免费行，
-# 且这四行各是一个接口（DeepSeek → Hy3 → Hy4-Preview-F → Step-5-Preview）。
-# hy4-preview 是 x0.29 付费行，不进链：积分见底的号上它必回 14018
-# （2026-10-20 实测：两号各 13 行 14018 全在 hy4-preview / hy4-preview-f 上）。
-WBAI_AUTO_CHAIN = ["deepseek-v4.1-flash", "hy3", "step-5-preview", "hy4-preview-f"]
-# 免费行被限流时的同名付费退路（上游按行限流，付费行常仍可用）。
-# 只有 deepseek 这条是上游 ModelRateLimitCap 明确给的；hy4-preview-f 没有付费变体
-# （dsh-xdpool#30 同结论），配了也只会在积分见底的号上多撞一次 14018，故不加。
+# 用户策略（2026-11-18 更新）：auto 按「当前目录实测低价行」排序，优先 0 倍率，
+# 其后按倍率升序。2026-10 的四个旧免费行（deepseek-v4.1-flash / hy3 /
+# step-5-preview / hy4-preview-f）限免活动已到期、从 /v3/config 目录整体下线
+# （社区与本机两号 force 拉取一致证实），再留在链里只会每个都撞空。
+# 2026-11-18 实测两号 25 行一致的低价段：
+#   hy4flash-free x0.00 / hy4flash x0.03 / gpt-6-luna x0.07 /
+#   glm-5.3-flash x0.08 / minimax-m3.1-flash x0.08 / deepseek-v4.1-flash-sg x0.11
+# 高倍率行（gpt-6-astra x6.67 等）不主动进链；目录动态兜底见 _wbai_chain。
+WBAI_AUTO_CHAIN = ["hy4flash-free", "hy4flash", "gpt-6-luna",
+                   "glm-5.3-flash", "minimax-m3.1-flash"]
+# 显式请求某模型时，被限流后的同名付费退路（上游按行限流，付费行常仍可用）。
+# deepseek-v4.1-flash 已从国际版目录下线，但 ds-flash 别名仍会映射到它；
+# 保留 -sg 退路用于「客户端显式写 deepseek-v4.1-flash」的兼容场景，无害。
+# 新链各模型（hy4flash-free 等）未见明确付费变体，不臆造别名。
 WBAI_PAID_ALIAS = {"deepseek-v4.1-flash": "deepseek-v4.1-flash-sg"}
 
 _WBAI_WAIT_MAX = 90.0                         # 全链被限时，最多替客户端等这么久
 _WBAI_WAIT_SLICE = 3.0                        # 心跳粒度：每 3s 醒一次，顺便发 keep-alive
 
-_Q_CACHE = {}          # 账号 -> (ts, rank)
+_Q_CACHE = {}          # 账号 -> (ts, rank, earliest_expire)
 _Q_TTL = 300
 
 
@@ -502,7 +660,31 @@ def _wbai_chain(ent, want, name=None):
         ids = {m["id"] for m in wai.gw_models(ent)}
     except Exception:
         ids = set()
-    out = [m for m in WBAI_AUTO_CHAIN if (not ids) or m in ids]
+    # 2026-12-21：限免活动里的模型（如 deepseek-v4.1-flash x0.00、活动到 2027-01-01）
+    # 优先放在 auto 链最前（免费额度先花）；活动过期后 promo_state 自然不含它。
+    # ⚠ 只在**目录真实可见**（ids 非空）时才前置：目录拉取失败（ids 为空）时
+    # 保持旧行为（默认链兜底），不要凭 promo_state 的全局缓存凭空塞模型。
+    promo_first = []
+    if ids:
+        try:
+            promos, _trial, _ts = wai.promo_state(ent)
+            for p in sorted(promos or [], key=lambda x: (x.get("days_left") is None,
+                                                           x.get("days_left") or 0,
+                                                           x.get("model") or "")):
+                pm = str(p.get("model") or "")
+                if pm and pm in ids and pm not in promo_first:
+                    promo_first.append(pm)
+        except Exception:
+            promo_first = []
+    if promo_first:
+        # 免费限免行解析成功（目录里确实可见的限免模型）→ 直接前置，后面接旧链。
+        out = list(promo_first)
+    else:
+        out = []
+    for m in WBAI_AUTO_CHAIN:
+        if (not ids) or m in ids:
+            if m not in out:
+                out.append(m)
     for m in sorted(_wbai_free_ids(ent)):
         if m not in out and m != "default-model":
             out.append(m)
@@ -513,18 +695,22 @@ def _wbai_chain(ent, want, name=None):
     return out or ["default-model"]
 
 
-def _wbai_quota_rank(name, ent):
-    """账号额度健康度：0=还有免费包，1=只剩可累计积分，2=都没有/查不到。
-    TTL 缓存，热路径不重复打上游。"""
+def _wbai_quota_info(name, ent):
+    """账号额度健康度 + 最早到期时刻（epoch）。返回 (rank, earliest_expire)。
+
+    rank：0=还有免费包，1=只剩可累计积分，2=都没有/查不到。
+    earliest：剩余 > 0 的积分包里最早的 CycleEndTime（无 → 0.0）。
+    一次 resource 请求同时算出两者，TTL 缓存（热路径不重复打上游）。
+    排序口径（2026-12-21 用户策略）：免费包优先，其次「最近到期的先用」。"""
     now = time.time()
     c = _Q_CACHE.get(name)
     if c and now - c[0] < _Q_TTL:
-        return c[1]
+        return c[1], c[2]
     tok = str((ent or {}).get("token") or "")
     if not tok.startswith("eyJ"):      # 非 JWT（占位/测试凭据）不打上游
-        _Q_CACHE[name] = (now, 1)
-        return 1
-    rank = 1
+        _Q_CACHE[name] = (now, 1, 0.0)
+        return 1, 0.0
+    rank, earliest = 1, 0.0
     try:
         import requests
         s = requests.Session()
@@ -534,21 +720,211 @@ def _wbai_quota_rank(name, ent):
         d = r.json()
         accs = (((d.get("data") or {}).get("Response") or {}).get("Data") or {}).get("Accounts") or []
         free_left = paid_left = 0.0
+        exps = []
         for a in accs:
             try:
                 rem = float(a.get("CapacityRemain") or 0)
             except Exception:
                 continue
+            if rem <= 0:
+                continue
+            e = quota_rank.parse_expire(a.get("CycleEndTime") or a.get("ExpiredTime"), now)
+            if e > 0:
+                exps.append(e)
             nm = str(a.get("PackageName") or "").lower()
             if "free" in nm or "subscription" in nm:
                 free_left += rem
             else:
                 paid_left += rem
         rank = 0 if free_left > 0 else (1 if paid_left > 0 else 2)
+        earliest = min(exps) if exps else 0.0
     except Exception:
-        rank = 1
-    _Q_CACHE[name] = (now, rank)
-    return rank
+        rank, earliest = 1, 0.0
+    _Q_CACHE[name] = (now, rank, earliest)
+    return rank, earliest
+
+
+def _wbai_quota_rank(name, ent):
+    """兼容旧调用点：只返回 rank（0/1/2）。"""
+    return _wbai_quota_info(name, ent)[0]
+
+
+def _wbai_pool_sort_key(name, ent):
+    """WB 单上游池的账号排序键：免费包优先（rank 0/1/2），同 rank 按最早到期升序
+    （无到期垫底），最后按名字稳定。2026-12-21「先免费、再快到期的先用」。"""
+    try:
+        rank, earliest = _wbai_quota_info(name, ent)
+    except Exception:
+        rank, earliest = 1, 0.0
+    return (rank, earliest == 0.0, earliest, str(name or ""))
+
+
+# ── DS-Flash 池「按到期先后、先免费」调度（2026-12-21 用户定案）──────────────
+# 需求：免费 > 积分；同层按到期时刻升序（今天到期先花，明天其次…）；WB 国际版限免活动
+# 到期后通道自动退出、流量切到下一个。实现分两层：
+#   ① 活通道：`_dsflash_live_channels` 每轮按目录重算 —— WB 的免费行/付费行来自
+#      `_dsflash_resolve_model` 的运行时判定（见下），活动过期自然变回付费行或跳过；
+#   ② 排序：`_dsflash_pick` 按 `quota_rank.account_sort_key`（免费层/到期升序）挑通道。
+# 到期数据来自各平台 `read_account`（webapi._pool_quota_compute 同结构），TTL 缓存。
+_DSFLASH_QUOTA_TTL = 120
+_dsflash_quota_cache = {}            # (prov, name) -> (ts, row)
+_dsflash_quota_refreshing = set()    # 单飞：同一 (prov,name) 同时只跑一个后台刷新
+_dsflash_quota_lock = threading.Lock()
+
+
+def _dsflash_quota_put(prov, name, row):
+    """外部（webapi /api/pool_quota）算好的额度行写进调度缓存（同结构），
+    避免调度器与面板各打一遍上游。"""
+    if not isinstance(row, dict):
+        return
+    with _dsflash_quota_lock:
+        _dsflash_quota_cache[(str(prov), str(name))] = (time.time(), row)
+
+
+def _dsflash_quota_bg(prov, name, ent):
+    """后台刷新一个账号的额度行。"""
+    try:
+        mod = {"codearts": cap, "officeace": oac, "wbai": wai, "qwenwork": qwk,
+               "raccoon": rcn, "lingxi": lxn}.get(prov)
+        row = {}
+        if mod is not None:
+            try:
+                r = mod.read_account(name, ent) or {}
+                if isinstance(r, dict):
+                    row = r
+            except Exception:
+                row = {}
+        with _dsflash_quota_lock:
+            _dsflash_quota_cache[(str(prov), str(name))] = (time.time(), row)
+    finally:
+        with _dsflash_quota_lock:
+            _dsflash_quota_refreshing.discard((str(prov), str(name)))
+
+
+def _dsflash_quota_row(prov, name, ent, blocking=False):
+    """该 (平台,账号) 的额度行（与 /api/pool_quota 同结构）；TTL 缓存；失败回 {}。
+    只用于排序（不阻断转发）：默认**非阻塞**——缓存过期/缺失时立刻返回旧值（或 {}），
+    同时拉起后台线程刷新（单飞）。`blocking=True` 时同步读一次（状态接口用）。"""
+    now = time.time()
+    key = (str(prov), str(name))
+    with _dsflash_quota_lock:
+        c = _dsflash_quota_cache.get(key)
+        if c and now - c[0] < _DSFLASH_QUOTA_TTL:
+            return c[1]
+        stale = c[1] if c else {}
+    if blocking:
+        _dsflash_quota_bg(prov, name, ent)
+        with _dsflash_quota_lock:
+            return _dsflash_quota_cache.get(key, (0, {}))[1]
+    with _dsflash_quota_lock:
+        if key not in _dsflash_quota_refreshing:
+            _dsflash_quota_refreshing.add(key)
+            kick = True
+        else:
+            kick = False
+    if kick:
+        try:
+            threading.Thread(target=_dsflash_quota_bg, args=(prov, name, ent),
+                             daemon=True, name="dsflash-quota").start()
+        except Exception:
+            with _dsflash_quota_lock:
+                _dsflash_quota_refreshing.discard(key)
+    return stale
+
+
+def _dsflash_quota_invalidate():
+    """额度行缓存清空（任务/签到后调用，避免到期数据滞后）。"""
+    with _dsflash_quota_lock:
+        _dsflash_quota_cache.clear()
+
+
+def _dsflash_quotas_kick(live):
+    """**非阻塞**补算「本轮通道额度」：为缓存缺失/过期的 (平台,账号) 各起一个后台线程读
+    read_account 写缓存，立即返回（绝不在转发热路径上等待上游）。
+
+    为什么不等待：单个 read_account 要打上游 2~3 个接口（1~8s），在开流的首字节前同步等
+    会明显拖慢每一个 ds-flash 请求。排序对「首字节延迟」不该有任何贡献，故只用缓存值：
+      · 面板/其它路径（webapi._pool_quota_compute）算好的行会经 `_dsflash_quota_put`
+        写入本缓存 —— 常用场景（看板开着）排序立刻准确；
+      · 没预热到的，本例按「无到期信息」垫底，后台线程几秒内写好后，下一次请求即准确。
+    """
+    now = time.time()
+    kick = []
+    with _dsflash_quota_lock:
+        for c in live:
+            key = (c["prov"], c["name"])
+            ca = _dsflash_quota_cache.get(key)
+            if ca and now - ca[0] < _DSFLASH_QUOTA_TTL:
+                continue
+            if key in _dsflash_quota_refreshing:
+                continue
+            _dsflash_quota_refreshing.add(key)
+            kick.append(c)
+    for c in kick:
+        try:
+            threading.Thread(target=_dsflash_quota_bg, args=(c["prov"], c["name"], c["ent"]),
+                             daemon=True, name="dsflash-quota").start()
+        except Exception:
+            with _dsflash_quota_lock:
+                _dsflash_quota_refreshing.discard((c["prov"], c["name"]))
+
+
+def _wbai_free_ds_models(ent):
+    """WB 国际版当前**真实可用的免费 DS 行**（目录里 x0.00 且限免活动未过期）。
+
+    2026-12-21 实测：三号目录都回到 `deepseek-v4.1-flash` x0.00（活动
+    `12月1日–12月31日，限时免费使用`，到 2027-01-01 00:00 +08:00）；`-sg` x0.11 是付费行。
+    判定：模型目录 credit == x0.00 **且** promo 名单（`wai.promo_state`）里该模型未过期
+    （或目录本身 x0.00 且无活动时间戳——纯免费行）。返回按到期升序（先到期先用）。"""
+    try:
+        models = wai.gw_models(ent) or []
+    except Exception:
+        models = []
+    free_ids = []
+    for m in models:
+        mid = str((m or {}).get("id") or "")
+        if not mid:
+            continue
+        if _wbai_is_free(m) and ("deepseek" in mid.lower()):
+            free_ids.append(mid)
+    try:
+        promos, trial, _ts = wai.promo_state(ent)
+    except Exception:
+        promos, trial = [], None
+    promo_until = {str(p.get("model")): float(p.get("until") or 0) for p in (promos or [])}
+    now = time.time()
+    out = []
+    for mid in free_ids:
+        if promo_until:
+            # 有活动表时**只认在活动里的**模型：目录 x0.00 但不在 promo 名单里的行
+            # （可能刚下线/未生效）不当免费行用，避免把流量灌进一个其实不免费的模型。
+            u = promo_until.get(mid)
+            if u is None:
+                continue
+            if u <= now:
+                continue                  # 活动已过期：不再当免费行
+            out.append((u, mid))
+        else:
+            # 活动表拉不到（网络失败）：退回目录口径（x0.00 即免费）
+            out.append((0.0, mid))
+    out.sort(key=lambda x: (x[0] == 0.0, x[0], x[1]))
+    return [mid for _u, mid in out]
+
+
+def _wbai_resolve_dsflash_model(model_id, ent, name=""):
+    """DS 池的 WB 国际版通道模型解析（2026-12-21 起支持「免费行 + 付费行」双通道）。
+
+    `_DSFLASH_CHANNELS` 里的 wbai 行是 `@deepseek_free`（免费限免行，运行时按目录解析，
+    活动到期自动跳过）与 `deepseek-v4.1-flash-sg`（付费行）。免费行解析不到（目录没回来 /
+    活动已过期）→ 返回 ""，该号本轮的免费通道不出现（流量落到别的免费通道或付费行）。
+    """
+    if model_id == "@deepseek_free":
+        try:
+            cands = _wbai_free_ds_models(ent)
+        except Exception:
+            cands = []
+        return cands[0] if cands else ""
+    return model_id
 
 
 def _wbai_err_kind(line):
@@ -710,6 +1086,98 @@ def _cool_load():
 
 
 _cool_load()        # 导入即恢复：进程起来后旧的「重置时刻」依然生效
+
+
+# ── 账号级反代启停（2026-12-21 用户诉求「每个平台的一个账号为一个实例，
+#    可勾选是否开启此账号的反代，避免一下子多账号被冲破」）──────────────────
+# 语义与「冷却」**不同**：冷却是「上游暂时不可用、本地避让，到点自动放出」；
+# 停用是「用户主动关掉这个号的反代通道」，没有到期时刻、不会自动放出，
+# 只能由用户再次勾选恢复。因此单独落盘 proxy_disabled.json，绝不复用 _POOL_COOL
+# （复用会让停用项在 30 分钟后自动「复活」，与用户意图相反）。
+# 键：provider → set(账号名)。不含任何凭据，只有名字。
+try:
+    DIS_FILE = _dd.path("proxy_disabled.json")
+except Exception:
+    DIS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "proxy_disabled.json")
+_DIS_LOCK = threading.Lock()
+_POOL_DISABLED = {}      # provider -> {name}（停用中）
+
+
+def _dis_load():
+    """导入时恢复停用集合（测试进程不自动加载，避免干扰断言）。"""
+    try:
+        from logstore import _under_test
+        if _under_test():
+            return
+    except Exception:
+        pass
+    try:
+        d = json.load(open(DIS_FILE, encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(d, dict):
+        return
+    with _DIS_LOCK:
+        for prov, names in (d.get("disabled") or {}).items():
+            if isinstance(names, list):
+                _POOL_DISABLED[str(prov)] = {str(x) for x in names}
+
+
+def _dis_save():
+    """全量原子写（停用是低频人工操作，同步写即可）。"""
+    try:
+        from logstore import _under_test
+        if _under_test():
+            return
+    except Exception:
+        pass
+    try:
+        with _DIS_LOCK:
+            snap = {p: sorted(s) for p, s in _POOL_DISABLED.items() if s}
+        tmp = DIS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"v": 1, "disabled": snap}, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, DIS_FILE)      # Windows 原子替换
+    except Exception:
+        pass
+
+
+def account_disabled(provider, name):
+    """该 (上游, 账号) 是否被用户停用于反代。"""
+    with _DIS_LOCK:
+        return str(name) in (_POOL_DISABLED.get(str(provider)) or set())
+
+
+def disabled_names(provider):
+    """该上游停用中的账号名集合（前端标灰用）。"""
+    with _DIS_LOCK:
+        return set(_POOL_DISABLED.get(str(provider)) or set())
+
+
+def set_account_disabled(provider, name, disabled):
+    """勾选/取消勾选一个账号的反代开关。返回最新停用状态。"""
+    p, n = str(provider or ""), str(name or "")
+    if not p or not n:
+        raise ValueError("provider / name 不能为空")
+    with _DIS_LOCK:
+        s = _POOL_DISABLED.setdefault(p, set())
+        if disabled:
+            s.add(n)
+        else:
+            s.discard(n)
+        if not s:
+            _POOL_DISABLED.pop(p, None)
+    _dis_save()
+    try:
+        import server as srv
+        srv.log("[proxy:%s] 账号 %s %s反代" % (p, n, "停用" if disabled else "启用"))
+    except Exception:
+        pass
+    return bool(disabled)
+
+
+_dis_load()
 
 
 def _wbai_event(code, acct, model, reset=None, msg=""):
@@ -919,8 +1387,9 @@ def _open_wbai_pool(openai_body):
         want = None
 
     ents = _pool_ents("wbai")
-    # priority 模式：还有每日免费包的号排前面（同 rank 保持有效期序）
-    ents.sort(key=lambda it: _wbai_quota_rank(it[0], it[1]))
+    # priority 模式（2026-12-21 升级）：免费包优先，同层按「最早到期时刻」升序
+    # （今天到期先用、明天其次…），无到期垫底；同 key 保持 _pool_ents 的有效期序。
+    ents.sort(key=lambda it: _wbai_pool_sort_key(it[0], it[1]))
 
     last_err = None
     for name, ent in ents:
@@ -1008,8 +1477,61 @@ def _open_wbai_pool(openai_body):
 # 华为网关限制每账号并发会话 3 个（TM.00001041「并发会话数已达上限」），这是上游
 # 硬限制、撤不掉。反代侧本地排队：超出的请求等槽位而非直接 400，客户端可任意
 # 并发、体感无感。2026-10-22 起改积分制，会话上限不变。
-_CA_SEM = threading.BoundedSemaphore(3)
-_CA_QUEUE_WAIT = 120        # 排队最长等 120s，再拿不到槽位才回 429
+class _CodeArtsGate:
+    """CodeArts 并发闸（2026-12-21 由固定 BoundedSemaphore(3) 改为随账号数扩容）。
+
+    上游硬限是「**每号 3 个并发会话**」（TM.00001041）。旧的固定信号量 3 是写死单号的
+    值：无论池里有多少个 CodeArts 账号，全局同时最多 3 个请求——第二个号等于白挂，
+    高并发时大量请求只能排队等槽，排队超时就 429 甩给客户端。真正的容量应是
+    `3 × 账号数`。本类按需重算容量（20s 缓存，避免热路径反复读盘），语义与
+    threading.Semaphore 一致：acquire(timeout=…)/release()。"""
+
+    _PER_ACCT = 3
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._inuse = 0
+        self._cap = self._PER_ACCT
+        self._cap_ts = 0.0
+
+    def _capacity(self):
+        now = time.time()
+        if now - self._cap_ts < 20.0:
+            return self._cap
+        try:
+            n = len(_pool_status("codearts")["names"])
+        except Exception:
+            n = 1
+        self._cap = self._PER_ACCT * max(1, n)
+        self._cap_ts = now
+        return self._cap
+
+    def acquire(self, timeout=None, blocking=True):
+        end = None if timeout is None else time.time() + timeout
+        with self._cond:
+            while self._inuse >= self._capacity():
+                if not blocking:
+                    return False
+                if end is None:
+                    self._cond.wait(0.5)
+                else:
+                    rem = end - time.time()
+                    if rem <= 0:
+                        return False
+                    self._cond.wait(min(rem, 0.5))
+            self._inuse += 1
+            return True
+
+    def release(self):
+        with self._cond:
+            if self._inuse > 0:
+                self._inuse -= 1
+                self._cond.notify()
+
+
+_CA_SEM = _CodeArtsGate()
+_CA_QUEUE_WAIT = int(os.environ.get("DASHBOARD_CA_QUEUE_WAIT", "180") or 180)
+# 排队最长等 180s（原 120s）：账号多时槽位轮转更慢，放宽等待避免过早 429 甩给客户端
 
 
 # ── 高并发自动重连（2026-10-22 用户诉求：「应该自动重连 而不是直接弹重试」）──
@@ -1078,6 +1600,16 @@ def _retryable_err(st, msg):
             or "空流" in m or "timeout" in low or "timed out" in low
             or "reset by peer" in low):
         return True
+    # 2026-12-21：把「服务端内部异常 / 上游返回非法帧 / 连接提前关闭」一律并入可重试。
+    # 用户明确诉求——这类「自定义模型出现错误，请稍后重试或切换模型 / malformed server-sent
+    # event JSON」绝不能甩给客户端，必须由反代自己拦下并换通道/退避重连。宁可多试几轮。
+    if any(h in m or h in low for h in (
+            "ai服务异常", "ai 服务异常", "服务异常", "内部错误", "internal",
+            "server error", "bad gateway", "gateway timeout",
+            "malformed", "sse", "invalid frame", "json", "decode",
+            "connection", "连接", "断开", "reset", "aborted", "refused",
+            "unexpected", "unexpected_eof", "incomplete", "eof")):
+        return True
     return False
 
 
@@ -1120,6 +1652,12 @@ def _frame_retryable(ec, msg):
         return True
     if any(k in m for k in ("rate limit", "too many", "frequency", "限流", "并发",
                             "timeout", "timed out")):
+        return True
+    # 2026-12-21：上游服务端内部异常 / 非法帧（code 10000「AI服务异常」等）也换号重试，
+    # 不把 "自定义模型出现错误/malformed SSE" 甩给客户端。
+    if any(k in m or k in m.lower() for k in ("ai服务异常", "服务异常", "内部错误",
+                                              "internal", "server error", "malformed",
+                                              "invalid", "decode", "eof", "reset")):
         return True
     return False
 
@@ -1373,18 +1911,47 @@ DSFLASH_STRATEGY = os.environ.get("DSFLASH_STRATEGY", "round_robin").strip() or 
 #   · codearts（2026-10-22 起积分制，2 账号）+ officeace（果办）网关并列，
 #     流量均匀分摊到多账号。果办目录里同样有 deepseek-v4.1-flash（交集名在
 #     /v1/models 展示归 CodeArts，但果办网关额度独立，入池扩容量）。
-#   · Tabbit 通道 2026-10-22 移除（上游下架）。
+#   · Tabbit 通道 2026-10-22 移除（上游下架）；2026-12-01 上游虽恢复，但用户定案
+#     「Tabbit 不接入反代池」，通道不再回加（账号/额度/签到仍由平台看板维护）。
 #   · 2026-10-27：CodeArts 目录新增 deepseek-v4.1-flash-1017（实测可用、并发仍 3），
 #     通道切到 1017。果办网关目录里虽有同名模型但账号无授权（403 ModelArts.81004
 #     "you do not have permission"），故果办仍用 deepseek-v4.1-flash（实测 200）。
+#   · 2026-11-18：国际版免费行 deepseek-v4.1-flash 限免到期、从目录整体下线，
+#     移除该通道（两账号各一条，留下只会每轮撞 404/空流再冷却）。CodeArts-1017、
+#     果办 deepseek-v4.1-flash、国际版 -sg（x0.11）三条实测仍在。
 _DSFLASH_CHANNELS = [
-    ("wbai", "deepseek-v4.1-flash", 1.0),       # 国际版免费行（每日免费额度）
-    ("wbai", "deepseek-v4.1-flash-sg", 1.0),    # 国际版付费行（消耗积分，补并发容量）
+    # 2026-12-21：WB 国际版「深求」限免活动回归 —— 目录实测三号均回到
+    # deepseek-v4.1-flash x0.00（活动「12月1日–12月31日，限时免费使用」，
+    # 至 2027-01-01 00:00 +08:00）。用哨兵 `@deepseek_free` 占位：由
+    # `_wbai_resolve_dsflash_model` 按目录/活动运行时解析（活动过期自然跳过），
+    # 不与 2026-11-18 的「免费行下线」结论冲突（当时是活动到期，现在活动回来了）。
+    ("wbai", "@deepseek_free", 1.0),             # 国际版限免行（x0.00，活动到期自动退）
+    ("wbai", "deepseek-v4.1-flash-sg", 1.0),    # 国际版付费行（x0.11，补并发容量）
     ("codearts", "deepseek-v4.1-flash-1017", 1.0),   # CodeArts 积分制（每号并发 3）
     ("officeace", "deepseek-v4.1-flash", 1.0),  # 果办网关（额度独立，与 CodeArts 互为补充）
+    # 千问办公（2026-12-01 接入）：档位 deepseek-flash = DeepSeek V4 Flash，免费版实测放行。
+    # 额度是积分制且很薄（个人免费版约 100 积分，一次短对话 ~0.5），定位为**备用通道**；
+    # 上游无领取接口（daily-credit 404），额度用完只能靠人充值/换号。
+    ("qwenwork", "deepseek-flash", 1.0),
+    # 商汤小浣熊（2026-12-19 接入）：DeepSeek V4.1 Flash 行名带「快照日期」后缀
+    # （当前 `sn-deepseek-v4-1-flash-1214`，会随版本发布替换为别的日期），且上游对
+    # 未知模型「静默回落默认模型」——绝不能硬编码一个固定名。这里用哨兵 `@deepseek`
+    # 占位，由 _dsflash_live_channels 在每个账号上按该号 model_catalog 运行时解析
+    # （rcn.resolve_deepseek_model）。积分制（每请求扣分），每日积分需网页端过滑块领取，
+    # 只当补充容量，不指望自愈。
+    ("raccoon", "@deepseek", 1.0),
+    # WPS 灵犀（2026-12-21 接入）：智点制，DS V4.1 Flash 行名带快照日期后缀
+    # （当前 `deepseek-v4.1-flash-1214`，随版本替换），同样用 `@deepseek` 哨兵由
+    # 适配器按该号目录运行时解析。⚠ 上游有内容审核（AuditFailed）：命中时本轮
+    # 直接失败并换通道，不重试（重试同一句仍会被拦）。
+    ("lingxi", "@deepseek", 1.0),
 ]
 # 每通道并发上限：取上游硬限制（CodeArts 会话并发 3），其余给宽松上限防本地打爆。
-_DSFLASH_MAX_CONN = {"codearts": 3, "officeace": 16, "wbai": 64}
+# 千问办公未有公开并发口径，按保守值 4（签名 sidecar 为本地进程，不是瓶颈）。
+# 小浣熊未公布并发口径；积分消耗快，用保守值 2 避免一轮请求把单号积分散尽。
+# 灵犀一次对话要三步握手（建会话+领 run），并发过高徒增握手开销且智点消耗快，取 3。
+_DSFLASH_MAX_CONN = {"codearts": 3, "officeace": 16, "wbai": 64, "qwenwork": 4,
+                     "raccoon": 2, "lingxi": 3}
 _DSFLASH_RR = itertools.count()
 _DSFLASH_CONN = {}                       # (prov,name,model) -> 在途请求数
 _DSFLASH_CONN_LOCK = threading.Lock()
@@ -1413,9 +1980,69 @@ def _dsflash_cooling(prov, name, model_id):
     return _dsflash_cool_until(prov, name, model_id) > 0
 
 
+def _dsflash_resolve_model(prov, model_id, ent, name=""):
+    """把通道注册表里的模型占位符解析成该账号上游真实行名。
+    `@deepseek`（小浣熊 / 灵犀）按该号 model_catalog 运行时解析，取不到返回空串（该号跳过）；
+    `@deepseek_free`（WB 国际版）按目录/限免活动运行时解析，活动到期返回空串
+    （该号免费通道自动退出，流量切到别的免费通道或付费行）。"""
+    if model_id == "@deepseek" and prov == "raccoon":
+        try:
+            return rcn.resolve_deepseek_model(ent) or ""
+        except Exception:
+            return ""
+    if model_id == "@deepseek" and prov == "lingxi":
+        try:
+            return lxn.resolve_dsflash_model(ent, name) or ""
+        except Exception:
+            return ""
+    if model_id == "@deepseek_free" and prov == "wbai":
+        try:
+            return _wbai_resolve_dsflash_model(model_id, ent, name) or ""
+        except Exception:
+            return ""
+    return model_id
+
+
+def _dsflash_channel_rank(ch):
+    """通道排序键（2026-12-21 用户策略）：
+      ① 免费层优先（活动限免 / 每日免费余额 > 0）；
+      ② 同层按「最早到期时刻」升序 —— 今天到期的先用，明天其次，后天再其次；
+      ③ 无到期信息垫底；
+      ④ 最后按 (平台, 账号, 模型) 稳定排序，保证刷新不跳行。
+    额度行按 (平台, 账号) TTL 缓存（120s），热路径不重复打上游。"""
+    prov, name = ch["prov"], ch["name"]
+    model = str(ch.get("model") or "")
+    full_row = _dsflash_quota_row(prov, name, ch["ent"], blocking=False) or {}
+    row = dict(full_row)
+    row.pop("daily_free", None)          # 频道级判定：每日免费只升「今日到期」的免费额度，不进模型行层
+    if prov == "wbai":
+        # WB 账号同时挂「免费限免行」与「-sg 付费行」两条通道：免费层必须**按行判**，
+        # 不能拿账号级 free_models（含限免行）把付费行也当免费层（那会把付费行排到
+        # 免费行前面）。只保留与本通道模型同名的限免行；「-sg」付费行天然无同名限免，
+        # 落到付费层（按积分包最早到期排）。
+        fm = [f for f in (row.get("free_models") or [])
+              if isinstance(f, dict) and str(f.get("model") or "") == model]
+        row["free_models"] = fm
+        if not fm and "sg" not in model.lower():
+            # 额度行还没预热到：免费行通道本身就是免费层的直接证据（不依赖缓存）。
+            # 到期日取账号级 free_models 同名行的 until（免费层内部也按到期升序——
+            # 否则同日不同账号会被 (prov,name) 稳定序盖过，拿不到真实到期先后）。
+            until = ""
+            for f in (full_row.get("free_models") or []):
+                if isinstance(f, dict) and str(f.get("model") or "") == model:
+                    until = str(f.get("until") or "")
+                    break
+            row["free_models"] = [{"model": model, "free": True, "until": until,
+                                   "days_left": None, "note": "限免中"}]
+    k = quota_rank.account_sort_key(prov, name, row)
+    # 稳定末键：同账号同到期时模型名兜底（「-sg」与免费行到期相同：免费层 tier=0 在前）
+    return k + (model,)
+
+
 def _dsflash_live_channels():
     """构造当前可用通道列表：遍历注册表，每个平台枚举可用账号（跳过冷却中的）。
-    稳定排序保证轮询顺序确定性。"""
+    2026-12-21：输出按「免费优先 + 到期升序」稳定排序，`_dsflash_pick` 的 round_robin
+    在此顺序上轮转，即「先花免费的、同层先花快到期的」。"""
     out = []
     for prov, model_id, weight in _DSFLASH_CHANNELS:
         try:
@@ -1423,35 +2050,66 @@ def _dsflash_live_channels():
         except UpstreamError:
             continue
         for name, ent in ents:
-            if _dsflash_cooling(prov, name, model_id):
+            mid = _dsflash_resolve_model(prov, model_id, ent, name)
+            if not mid:
+                continue
+            if _dsflash_cooling(prov, name, mid):
                 continue
             out.append({"prov": prov, "name": name, "ent": ent,
-                        "model": model_id, "weight": weight,
-                        "key": (prov, name, model_id)})
-    out.sort(key=lambda c: c["key"])
+                        "model": mid, "weight": weight,
+                        "key": (prov, name, mid)})
+    out.sort(key=_dsflash_channel_rank)
     return out
 
 
 def _dsflash_pick(live):
-    """按策略挑一个通道；优先在「在途数 < 并发上限」的通道里选，全满则退化为最少连接。"""
+    """按策略挑一个通道。
+
+    **默认（round_robin，2026-12-21 改语义）＝分层轮询**：
+      ① 先只在**最优先的到期档**里轮转 —— 档 = (免费层/付费层, 最早到期时刻)；
+         免费层整体排在付费层之前（「先花免费的」），同层里「今天到期」排在
+         「明天到期」「后天到期」之前（「先花快到期的」）；
+      ② 档内全部饱和（在途 ≥ 并发上限）或全部冷却 → 才降到下一档；
+      ③ 已命中的档内仍按 round_robin 均匀分摊，避免把所有并发压到同一个号上。
+
+    这样既满足「优先级」语义（免费与临期额度先被吃干净），又保住多账号并发容量
+    （档内均匀），不会像纯 priority 那样把一个号打爆后被限流。
+    其他策略仍可显式指定：least_conn / weighted / expiry。"""
     avail = [c for c in live if not _dsflash_cooling(c["prov"], c["name"], c["model"])]
     if not avail:
         return None
     with _DSFLASH_CONN_LOCK:
+        conn = dict(_DSFLASH_CONN)
         cap = _DSFLASH_MAX_CONN.get
-        under = [c for c in avail if _DSFLASH_CONN.get(c["key"], 0) < cap(c["prov"], 64)]
-        pool = under or avail
         if DSFLASH_STRATEGY == "least_conn":
-            c = min(pool, key=lambda c: (_DSFLASH_CONN.get(c["key"], 0), next(_DSFLASH_RR)))
-        elif DSFLASH_STRATEGY == "weighted":
-            # 按权重展开后轮询（默认权重均为 1.0，等价于 round_robin）
+            under = [c for c in avail if conn.get(c["key"], 0) < cap(c["prov"], 64)]
+            pool = under or avail
+            return min(pool, key=lambda c: (conn.get(c["key"], 0), next(_DSFLASH_RR)))
+        if DSFLASH_STRATEGY == "weighted":
             expanded = []
-            for c in pool:
+            for c in avail:
                 expanded.extend([c] * max(1, int(round(c["weight"]))))
-            c = expanded[next(_DSFLASH_RR) % len(expanded)]
-        else:   # round_robin（默认：均匀分配）
-            c = pool[next(_DSFLASH_RR) % len(pool)]
-    return c
+            return expanded[next(_DSFLASH_RR) % len(expanded)]
+        if DSFLASH_STRATEGY == "expiry":
+            # 纯到期优先：始终取排序最前（免费层里最早到期）的通道
+            return min(avail, key=_dsflash_channel_rank)
+        # 默认：分层轮询（档内均匀、档间优先）
+        buckets, order = {}, []
+        for c in avail:
+            k = _dsflash_channel_rank(c)
+            bk = (k[0], k[2])            # (tier, expire)：同一档
+            if bk not in buckets:
+                buckets[bk] = []
+                order.append(bk)
+            buckets[bk].append(c)
+        order.sort(key=lambda bk: (bk[0], bk[1] == 0, bk[1]))
+        for bk in order:
+            grp = buckets[bk]
+            under = [c for c in grp if conn.get(c["key"], 0) < cap(c["prov"], 64)]
+            if under:
+                return under[next(_DSFLASH_RR) % len(under)]
+        # 所有档都饱和：退化为最少连接（不拒绝，交给上游并发闸/短冷却处理）
+        return min(avail, key=lambda c: (conn.get(c["key"], 0), next(_DSFLASH_RR)))
 
 
 def _dsflash_err_kind(first, ch):
@@ -1483,6 +2141,27 @@ def _dsflash_cool(ch, st, msg):
     prov, name, model_id = ch["prov"], ch["name"], ch["model"]
     m = str(msg or "")
     low = m.lower()
+    # 小浣熊 200109（临时限制，约 3 小时）→ 只冷当前模型行，别拉黑整号（同号其它模型还能用）
+    if prov == "raccoon" and "200109" in m:
+        _pool_cool(prov, name, m or "200109", sec=3 * 3600)
+        return
+    # 灵犀：内容审核拦截（AuditFailed / 400）**不该冷却账号**——账号没坏，是这句话
+    # 被拦。只对「审核」类做短冷却 20s（避免同句在统一池里反复撞同一号），
+    # 429/401/402 等账号级错误才走下面的长冷却。
+    if prov == "lingxi" and ("AuditFailed" in m or "审核" in m):
+        _pool_cool(prov, name, m or "审核拦截", sec=20)
+        return
+    # 灵犀 AIError / AI服务异常（2026-12-21 实证）：**请求体问题，不是账号问题**。
+    # 触发条件（实测）：tools[].function.parameters 缺失/null/非 object、缺 properties、
+    # 工具名重复、工具名/description 为空 —— 上游首帧回 HTTP 200 + code=AIError。
+    # 适配器 _sanitize_tools 已把常见形态清洗掉；这里兜底：若是 AIError 但不在「账号
+    # 级」信号（429/额度/余额/401/402）里，**不冷却账号**（只记一条 30s 的通道短避让，
+    # 让同号别被同一坏请求立刻再打，但绝不拉黑），让调用方拿到明确错误而不是「假冷却」。
+    if prov == "lingxi" and ("AIError" in m or "AI服务异常" in m or "ai服务异常" in low):
+        # 只有同号连续失败才会到这里；给 15s 极短避让（不是 60s 黑名单），
+        # 且仅当请求体可能合法（否则会被 _open_pool 的 kind=request 透传拦在前面）。
+        _pool_cool(prov, name, m or "AIError(请求体)", sec=15)
+        return
     # wbai 14018（Credits exhausted）：国际版网关在并发突发时常把「瞬时/额度事件」误报成
     # 14018，并非真额度耗尽（实测同账号免费行几分钟后仍正常流式返回）。复用 wbai 中继的
     # _wbai_ml_limit：只冷却「模型行」且按重置时刻精确冷却，同号其它模型/付费行（-sg）仍可用。
@@ -1540,6 +2219,14 @@ def _open_dsflash_pool(body):
     if not live:
         raise UpstreamError(503, "DS-Flash 池为空：所有平台的 DeepSeek-V4.1-Flash 账号均不可用"
                              "（请确认 WB国际版 / CodeArts / 果办 已导入且未过期）")
+    # 2026-12-21：「免费优先 / 先到期先用」排序 —— 本轮通道的额度行**只用缓存**判定，
+    # 缺失/过期的后台线程补算（非阻塞，首字节延迟零增量）；通道自身是 WB 限免行的
+    # 直接按免费层排（不依赖缓存）。
+    try:
+        _dsflash_quotas_kick(live)
+        live.sort(key=_dsflash_channel_rank)
+    except Exception:
+        pass
     tried, last_err, retry_err = set(), None, None
     guard = 0
     while guard < len(live) + 2:
@@ -1558,6 +2245,12 @@ def _open_dsflash_pool(body):
             if retry_err is None and _retryable_err(429, "codearts slot busy"):
                 retry_err = last_err      # 留给 relay 退避重连（槽位释放后能活）
             continue
+        # 在途计数递增（2026-11-18 修）：此前只有 _dsflash_release 递减、从不递增，
+        # 导致 in_flight 恒 0、_DSFLASH_MAX_CONN 与 least_conn 策略形同虚设，
+        # dsflash 路由的 CodeArts 通道因此绕过并发约束、高频撞 TM.00001041。
+        # 所有后续路径（异常/错误帧/空流/成功流结束）都会经 _dsflash_release 归还。
+        with _DSFLASH_CONN_LOCK:
+            _DSFLASH_CONN[ch["key"]] = _DSFLASH_CONN.get(ch["key"], 0) + 1
         it, first = None, None
         try:
             it = _pool_open(ch["prov"], ch["name"], ch["ent"], b)
@@ -1574,6 +2267,12 @@ def _open_dsflash_pool(body):
         except Exception as e:
             st = getattr(e, "status", None)
             msg = getattr(e, "message", None) or str(e)
+            # 请求体类错误（灵犀 kind=request：工具声明非法 / 审核拦截）：换通道也没用，
+            # 而且绝不能因此把其它灵犀通道一起冷却 —— 直接如实抛给客户端。
+            if getattr(e, "kind", "") == "request":
+                _dsflash_release(ch)
+                it = None
+                raise UpstreamError(400, str(msg)[:200])
             _dsflash_cool(ch, st, msg)
             last_err = UpstreamError(int(st or 502), str(msg)[:200])
             if retry_err is None and _retryable_err(st, msg):
@@ -1612,22 +2311,32 @@ def _open_dsflash_pool(body):
 
 
 def dsflash_status():
-    """面板/接口可见：虚拟模型、策略、各通道在途数/并发上限/冷却状态（不要当瞎子）。"""
+    """面板/接口可见：虚拟模型、策略、各通道在途数/并发上限/冷却状态（不要当瞎子）。
+    2026-12-21：channels 按调度顺序（免费优先 + 到期升序）返回，并附 `tier` /
+    `expire_at` / `days_left` —— 前端 DS 池卡片据此展示「为什么它排在前面」。"""
     live = _dsflash_live_channels()
     with _DSFLASH_CONN_LOCK:
         conn = dict(_DSFLASH_CONN)
+    chs = []
+    for c in live:
+        row = _dsflash_quota_row(c["prov"], c["name"], c["ent"], blocking=False)
+        try:
+            qd = quota_rank.describe({"prov": c["prov"], "name": c["name"], **row})
+        except Exception:
+            qd = {"tier": "paid", "expire_at": 0, "days_left": None}
+        chs.append({
+            "prov": c["prov"], "name": c["name"], "model": c["model"],
+            "in_flight": conn.get(c["key"], 0),
+            "max_conn": _DSFLASH_MAX_CONN.get(c["prov"], 64),
+            "cooling": _dsflash_cooling(c["prov"], c["name"], c["model"]),
+            "cool_until": int(_dsflash_cool_until(c["prov"], c["name"], c["model"])),
+            "tier": qd["tier"], "expire_at": qd["expire_at"],
+            "days_left": qd["days_left"]})
     return {
         "virtual_model": DSFLASH_MODEL,
         "aliases": sorted(DSFLASH_ALIASES),
         "strategy": DSFLASH_STRATEGY,
-        "channels": [
-            {"prov": c["prov"], "name": c["name"], "model": c["model"],
-             "in_flight": conn.get(c["key"], 0),
-             "max_conn": _DSFLASH_MAX_CONN.get(c["prov"], 64),
-             "cooling": _dsflash_cooling(c["prov"], c["name"], c["model"]),
-             "cool_until": int(_dsflash_cool_until(c["prov"], c["name"], c["model"]))}
-            for c in live
-        ],
+        "channels": chs,
         "n": len(live),
     }
 
@@ -1640,7 +2349,26 @@ def relay(handler, openai_body):
     t0 = time.time()
     name = "?"   # _load_ent 失败（无账号/凭据不完整/已过期）时 log 仍要有值
     model = str(openai_body.get("model") or "deepseek-v4.1-flash")
+    # Tabbit 2026-12-01 起不接入反代池（用户定案）：账号登录/额度/签到保留，反代侧
+    # 只做「识别 + 明确拒绝」。老客户端配置里的 TB- / tb: 若放过去，会被 route_of
+    # 归到 CodeArts、再按字面把「TB-xxx」丢给华为网关，回 TM.000010051
+    # 「无权调用该模型」——看着像模型不存在，实则是上游走错，极难排查。
+    if tabbit_model(model):
+        msg = ("Tabbit 已从反代池移除（2026-12-01），不再提供模型通道。"
+               "它的账号登录、额度与签到仍可在看板「Tabbit」页维护。"
+               "请改用 CA- / OA- / QW- / WB- 前缀的模型，或 ds-flash 统一池。")
+        srv.log("[proxy] 拒绝 Tabbit 模型 %r：该上游不接入反代池" % model)
+        handler._send(400, {"error": {"message": msg, "type": "invalid_request_error",
+                                      "code": "tabbit_not_proxied", "param": "model"}})
+        return
     provider = route_of(openai_body.get("model"))
+    # 全局命名（WB-glm-5.2）与旧前缀（wb:）只用于「选上游」：
+    # 转发前必须剥成上游认的名字，否则上游按字面查模型必然 404。
+    _bare = bare_model(model)
+    if _bare != model:
+        openai_body = dict(openai_body)
+        openai_body["model"] = _bare
+        model = _bare
     if provider == "codearts":
         # OfficeACE 判定：模型命中 OA 目录且不在 CodeArts 目录 → 走果办网关。
         # 交集名（deepseek-v4.1-flash 等）保持 CodeArts：福利免费额度优先，行为不变。
@@ -1653,6 +2381,7 @@ def relay(handler, openai_body):
                     provider = "officeace"
             except UpstreamError:
                 pass      # CodeArts 无账号时不拦：OA 独有模型仍可走果办
+
     want_stream = bool(openai_body.get("stream"))
     # CodeArts 本地排队闸门：等槽位（上游并发上限 3），拿不到才 429。
     # 排队 >2s 的流式请求先开流发心跳——客户端「headers 已发、一个字节都没有」
@@ -1756,7 +2485,11 @@ def relay(handler, openai_body):
             elif provider == "dsflash":
                 name, lines = _open_dsflash_pool(openai_body)
             else:
-                name, lines = _open_pool("codearts", openai_body)
+                # codearts / qwenwork 走通用账号池。
+                # ⚠ 2026-12-01 实测抓到的老坑：这里原先硬写 _open_pool("codearts", ...)，
+                # 于是 QW-/TB- 的请求也发给 CodeArts，报「TM.000010051 无权调用该模型」，
+                # 看起来像模型不存在，实则是上游走错。必须把 provider 原样传下去。
+                name, lines = _open_pool(provider, openai_body)
             break
         except UpstreamError as e:
             _ca_release()
@@ -1860,11 +2593,24 @@ def relay(handler, openai_body):
                         if isinstance(u, dict) and (u.get("total_tokens") or 0) > 0:
                             usage = u
                     except Exception:
-                        pass
+                        # 2026-12-21：上游偶发吐非法 JSON 帧（截断/半包/控制字符），
+                        # 原样透传会让客户端报「malformed server-sent event JSON」并中断。
+                        # 这里直接吞掉该帧（不转发），保证客户端永远只收到合法 JSON 帧；
+                        # 若整条流因此无有效内容，上层 finally 的短响应日志会留痕。
+                        srv.log("[proxy:%s] %s 跳过非法 SSE 帧：%s"
+                                % (provider, model, line[:80]))
+                        continue
                 tail.append(line[:240])
                 if len(tail) > 6:
                     tail.pop(0)
-                handler._write_chunk((line + "\n").encode("utf-8"))
+                # 2026-12-21：SSE 每个事件必须以**空行**终止——OpenAI SDK 的
+                # SSEDecoder 只有在 decode("") 时才派发事件，否则会把连续多个
+                # data: 行合并成一个事件、flush 时 JSON.parse("...\n...") 失败，
+                # 客户端报「malformed server-sent event JSON」。
+                # qwenwork/raccoon 适配器在内部把上游空行过滤掉了（只 yield data: 行），
+                # codearts/officeace 透传 iter_lines 自带空行；统一在此补终止空行，
+                # 对已带空行的上游只是多一个空事件（SSEDecoder 返回 null，无害）。
+                handler._write_chunk((line + "\n\n").encode("utf-8"))
         except Exception as e:
             # 客户端断开（用户点了停止 / 客户端超时 / 浏览器关页）与上游异常
             # 在客户端侧观感完全不同：前者就是「用户已取消」。必须留痕，

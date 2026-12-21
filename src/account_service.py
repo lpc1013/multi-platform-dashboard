@@ -258,6 +258,38 @@ def _trae_oauth_save(name, grant):
     return True, use, "授权成功，已保存 Trae 账号「%s」" % use
 
 
+def _qwenwork_oauth_save(name, grant):
+    """千问办公（QwenWork CN）网页授权落盘。
+
+    字段与「本地客户端导入」完全一致（token/refresh_token/expires_at/user_id/email），
+    区别只在 refresh_kind：
+      · oauth  —— RT 由 https://qwenwork.cn/auth/oauth/token 颁发，续期走该端点
+      · device —— 客户端导入的 RT，续期走 gateway 的 /api/v1/deviceToken/refresh
+    身份优先取 JWT 里的 user_id（sub），稳定且与客户端一致；没解析出来才退化到昵称。
+    """
+    tok = str((grant or {}).get("access_token") or "").strip()
+    if not tok:
+        return False, "", "令牌为空，未保存"
+    uid = str((grant or {}).get("user_id") or "").strip() \
+        or _jwt_claim_first(tok, ("user_id", "sub"))
+    nick = str((grant or {}).get("name") or "").strip() \
+        or _jwt_claim_first(tok, ("username", "name"))
+    email = str((grant or {}).get("email") or "").strip()
+    rec = {"token": tok,
+           "refresh_token": str((grant or {}).get("refresh_token") or "").strip(),
+           "expires_at": str((grant or {}).get("expires_at") or ""),
+           "user_id": uid,
+           "email": email,
+           "phone": str((grant or {}).get("phone") or ""),
+           "refresh_kind": str((grant or {}).get("refresh_kind") or "oauth"),
+           "via_oauth": True, "source": "网页授权登录（手机号 + 验证码）"}
+    ideal = name or nick or ("千问办公·" + (uid or tok)[-4:])
+    use = _save_cred("qwenwork", rec, ideal)
+    _invalidate_state()
+    tail = ("　📱 %s" % rec["phone"]) if rec["phone"] else ""
+    return True, use, "登录成功，已保存千问办公账号「%s」%s" % (use, tail)
+
+
 def _officeace_login_save(name, grant):
     """OfficeACE 登录落盘：App 本地 API 已交换并持久化新凭据。
 

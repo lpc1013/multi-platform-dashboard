@@ -6,6 +6,7 @@ run_tasks / JOBS 异步任务、BLOGINS 浏览器辅助登录任务。
 """
 import os
 import sys
+import re
 import json
 import time
 import itertools
@@ -50,6 +51,53 @@ def _blank_acct(name, err):
     """读取失败时的占位账号，保证前端卡片结构完整（不会因为一条网络异常整片空白）。"""
     return {"name": name, "ok": False, "error": err,
             "credits": {"remain": 0}, "packages": [], "signed_today": False}
+
+
+def _decorate_identity(v, name, ent):
+    """统一身份字段（2026-12-01 全局改版，勿回退）。
+
+    卡片显示规则：第一行昵称、第二行浅灰手机号、第三行等级/版本，总共不超过三行。
+    昵称来源优先级：适配器 extra.nickname（接口实时读到）> 凭据里的 nickname
+    （本地导入时抓存）> 前端回退到备注名。凭据键名 name 仍是唯一身份，绝不改。
+    """
+    if not isinstance(v, dict):
+        return v
+    ex = v.get("extra") if isinstance(v.get("extra"), dict) else {}
+    nick = str(ex.get("nickname") or "").strip() or \
+        str((ent or {}).get("nickname") or "").strip()
+    ph = str(ex.get("phone") or "").strip() or str((ent or {}).get("phone") or "").strip()
+    # 备注名本身就是 11 位手机号时（WorkBuddy 批量登录按号命名）也能当第二行用
+    if not ph and isinstance(name, str) and name.isdigit() and len(name) == 11:
+        ph = name
+    # 算不出来时保留已在快照里的值（单账号软超时会复用上轮 payload，
+    # 那里可能已经有 nickname；覆盖成空会让卡片第一行莫名回退成备注名）
+    if nick:
+        v["nickname"] = nick[:40]
+    else:
+        v["nickname"] = str(v.get("nickname") or "")[:40]
+    v["phone"] = ph[:20]
+    return v
+
+
+_NICK_SUFFIX_RE = re.compile(r"·\d{1,2}$")
+
+
+def _dedupe_nicknames(accounts):
+    """同平台昵称重复 → 第二个起加 ·2/·3（幂等，重复调用不会累加）。
+
+    典型场景：豆包一个人的两个号昵称都叫「恬静」，且豆包没有手机号可区分；
+    不处理的话两张卡第一行一模一样，用户还是分不出谁是谁。
+    """
+    seen = {}
+    for a in accounts or []:
+        if not isinstance(a, dict):
+            continue
+        n = str(a.get("nickname") or "").strip()
+        if not n:
+            continue
+        base = _NICK_SUFFIX_RE.sub("", n) or n
+        seen[base] = seen.get(base, 0) + 1
+        a["nickname"] = base if seen[base] == 1 else "%s·%d" % (base, seen[base])
 
 
 def _safe_read(mod, name, ent):
@@ -125,8 +173,10 @@ def _collect_pids(pids):
     got = {}
     if loaded:
         # 纯 I/O 等待型读取，线程开销可忽略：池上限拉到账号数级，
-        # 避免「慢账号波次叠队」（25 账号 12 工人时最坏 3 波串行）
-        workers = max(4, min(24, len(loaded)))
+        # 避免「慢账号波次叠队」（25 账号 12 工人时最坏 3 波串行）。
+        # 2026-12-21：上限从 24 提到 64（实测 37 账号全并发 wall 10.6s、最慢 8.1s；
+        # 卡 24 时最慢 9.1s，超过 8s 软超时 → 日志里一批「超过 8.0s 未返回」）。
+        workers = max(4, min(64, len(loaded)))
         ex = cf.ThreadPoolExecutor(max_workers=workers)
         # 不用 with：退出时会 shutdown(wait=True)，把挂住的账号又等回来
         futs = {ex.submit(_safe_read, mod, nm, ent): (pid, nm)
@@ -155,7 +205,10 @@ def _collect_pids(pids):
                     v["extra"]["stale_read"] = True
             else:
                 v = _blank_acct(nm, "读取超时（%.0fs），下一轮自动重试" % _SOFT_TIMEOUT)
+        _decorate_identity(v, nm, ent)
         pinfos[pid]["accounts"].append(v)
+    for p in pinfos.values():
+        _dedupe_nicknames(p.get("accounts"))
     return pinfos
 
 
@@ -426,6 +479,49 @@ def _new_blogin(platform, name):
                         "text": "准备中…", "ok": None, "result": None,
                         "finished": False, "started": time.time()}
         return jid
+
+
+# 2026-12-21 小浣熊「一键签到」作业（手动签到页 + 自动拖滑块）：与 BLOGINS 同构，
+# 但独立命名空间（claim1/claim2…），避免前端按 /api/.../browser_login_status 轮询时串台。
+CLAIM_JOBS = {}
+_claim_seq = itertools.count(1)
+_claim_lock = threading.Lock()
+
+
+def _new_claim_job(platform, name):
+    with _claim_lock:
+        jid = "claim" + str(next(_claim_seq))
+        CLAIM_JOBS[jid] = {"platform": platform, "name": name, "status": "starting",
+                           "text": "准备中…", "ok": None, "result": None,
+                           "finished": False, "started": time.time()}
+        return jid
+
+
+def _claim_progress(jid, status, text):
+    job = CLAIM_JOBS.get(jid)
+    if job:
+        job["status"] = status
+        job["text"] = text
+
+
+def _run_claim_job(jid, platform, name, tokens):
+    """后台线程：打开手动领取页 + auto_slider=True 自动拖阿里云滑块。"""
+    import browser_login as blmod
+    job = CLAIM_JOBS.get(jid)
+    if not job:
+        return
+    cb = lambda s, t: _claim_progress(jid, s, t)
+    try:
+        ok, msg, url = blmod.manual_browser_claim(platform, tokens, cb, auto_slider=True)
+        job["ok"], job["result"] = bool(ok), msg
+    except Exception as e:
+        job["ok"], job["result"] = False, "异常：" + str(e)[:160]
+    finally:
+        job["finished"] = True
+        with _claim_lock:
+            for k, v in list(CLAIM_JOBS.items()):
+                if v.get("finished") and time.time() - v.get("started", 0) > 600:
+                    CLAIM_JOBS.pop(k, None)
 
 
 def _blogin_progress(jid, status, text):

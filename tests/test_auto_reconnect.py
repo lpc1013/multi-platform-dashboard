@@ -219,8 +219,9 @@ class TestRelayAutoReconnect(unittest.TestCase):
 
     def test_ca_queue_timeout_replies_429(self):
         """槽位占满排队超时：必须给客户端响应（429），不能静默 return。"""
-        for _ in range(3):
-            ox._CA_SEM.acquire()          # 占满 3 个槽位
+        got = 0
+        while got < 200 and ox._CA_SEM.acquire(timeout=0):
+            got += 1          # 按动态容量（3×账号数）占满全部槽位
         try:
             with mock.patch.object(ox, "_CA_QUEUE_WAIT", 1.5), \
                  mock.patch("server.log"):
@@ -229,13 +230,14 @@ class TestRelayAutoReconnect(unittest.TestCase):
             self.assertEqual(h.sent[0][0], 429)
             self.assertIn("排队", h.sent[0][1]["error"]["message"])
         finally:
-            for _ in range(3):
+            for _ in range(got):
                 ox._CA_SEM.release()
 
     def test_ca_queue_timeout_stream_ends_as_sse(self):
         """流式排队超时：先开流发心跳，超时后 SSE error 帧收尾（不发状态行）。"""
-        for _ in range(3):
-            ox._CA_SEM.acquire()
+        got = 0
+        while got < 200 and ox._CA_SEM.acquire(timeout=0):
+            got += 1
         try:
             with mock.patch.object(ox, "_CA_QUEUE_WAIT", 3.5), \
                  mock.patch("server.log"):
@@ -248,7 +250,7 @@ class TestRelayAutoReconnect(unittest.TestCase):
             self.assertIn(b"rate_limit", last)
             self.assertIn(b"data: [DONE]", last)   # 服务端生成帧（带空格，同既有收尾）
         finally:
-            for _ in range(3):
+            for _ in range(got):
                 ox._CA_SEM.release()
 
     def test_connection_layer_exception_retried(self):

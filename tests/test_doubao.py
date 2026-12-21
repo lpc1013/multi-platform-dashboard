@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
 """豆包平台适配器单测（不发起任何真实网络请求）。
 
-覆盖（2026-10-22 从豆包网页版 bundle 逆向的 API 契约）：
+覆盖（2026-10-22 从豆包网页版 bundle 逆向的 API 契约；2026-11-25 起改为只读模式）：
   - 注册表 / cred_store 登记（PLATFORM_IDS / CRED_FILES / IDENT_FIELDS / DEFAULT_LABEL）
   - Cookie 工具：has_login（sessionid 判定）/ stable_uid（uid_tt、odin_tt）
   - ensure_identity 回填 + save_cred 身份语义（同身份换 cookie 沿用键名）
   - _resolve_code：手填活动码优先 > 启动配置自动获取 > 30 分钟缓存
   - read_account：无 Cookie / 登录过期(710012001) / 无活动 / 网络错误 /
     未签(chosen_type=1) / 已签(chosen_type=2) / 奖励文案解析
-  - run_task：未知任务 / 无 Cookie / 已签 ALREADY_TODAY /
-    签到成功(checked_in=true) / checked_in 缺失判失败 / 业务错误码透传
+  - run_task（只读铁律）：未知任务 / 无 Cookie / 已签 ALREADY_TODAY /
+    未签 → MANUAL_SIGN 手工签指引 / 绝不发 EP_LANDING_CHECKIN / 无浏览器代点
   - _parse_reward：「200 额度」「100 积分」「1.5 积分点」等
 运行：python -m unittest tests.test_doubao   （用 pythoncore-3.14-64）
 """
@@ -48,30 +48,6 @@ def _fake_req(routes, default=(200, {"code": 0, "data": {}})):
     def _req(ent, path, body=None, timeout=25):
         return routes.get(path, default)
     return mock.Mock(side_effect=_req)
-
-
-class _StatefulReq:
-    """有状态 _req：签到前落地页=未签(CH_MAIN)，checkin 成功后=已签(CH_DONE)。
-    模拟真实活动页时序（签到动作会翻转 chosen_type）。"""
-    def __init__(self, code="cg_2026", reward_title="今日签到领 200 额度",
-                 done_title="今日已签到，获得 200 额度"):
-        self.code = code
-        self.reward_title = reward_title
-        self.done_title = done_title
-        self.checked = False
-        self.calls = []
-
-    def __call__(self, ent, path, body=None, timeout=25):
-        self.calls.append((path, body))
-        if path == dbt.EP_LAUNCH:
-            return _launch_ok(self.code)
-        if path == dbt.EP_LANDING_GET:
-            return _landing(dbt.CH_DONE if self.checked else dbt.CH_MAIN,
-                            self.done_title if self.checked else self.reward_title)
-        if path == dbt.EP_LANDING_CHECKIN:
-            self.checked = True
-            return (200, {"code": 0, "data": {"checked_in": True}})
-        return (200, {"code": 0, "data": {}})
 
 
 class TestRegistration(unittest.TestCase):
@@ -204,93 +180,260 @@ class TestResolveCode(unittest.TestCase):
         self.assertEqual(dbt._dig_campaign_code(None), "")
 
 
-class TestReadAccount(unittest.TestCase):
+class TestParseDaily(unittest.TestCase):
+    """v3/detail 每日签到任务解析（兼容 daily_checkin 与 task_status 两种判据）。"""
+
+    def test_checked_in_today_true(self):
+        data = {"tasks": [{"campaign_code": "other", "task_status": 0},
+                          {"campaign_code": "daily_signin",
+                           "daily_checkin": {"checked_in_today": True, "continuous_days": 3,
+                                             "total_days": 7, "last_checkin_date": "2026-12-01",
+                                             "reward": {"reward_amount": 200}}}]}
+        d = dbt._parse_daily(data)
+        self.assertTrue(d["checked"])
+        self.assertEqual(d["reward"], 200)
+        self.assertEqual(d["streak"], 3)
+        self.assertEqual(d["total_days"], 7)
+        self.assertEqual(d["last_date"], "2026-12-01")
+
+    def test_task_status_3_means_checked(self):
+        data = {"milestones": [{"task_kind": "daily_signin", "task_status": 3}]}
+        self.assertTrue(dbt._parse_daily(data)["checked"])
+
+    def test_task_status_1_not_checked(self):
+        data = {"tasks": [{"campaign_code": "daily_signin", "task_status": 1,
+                           "daily_checkin": {"checked_in_today": False,
+                                             "reward": {"reward_amount": 200}}}]}
+        d = dbt._parse_daily(data)
+        self.assertFalse(d["checked"])
+        self.assertEqual(d["reward"], 200)
+
+    def test_inconsistent_prefers_checked(self):
+        """task_status=3 但 checked_in_today=false → 以「已签」为准（宁可少提交）。"""
+        data = {"tasks": [{"campaign_code": "daily_signin", "task_status": 3,
+                           "daily_checkin": {"checked_in_today": False}}]}
+        self.assertTrue(dbt._parse_daily(data)["checked"])
+
+    def test_no_daily_task_returns_none(self):
+        self.assertIsNone(dbt._parse_daily({"tasks": [{"task_status": 0}]}))
+        self.assertIsNone(dbt._parse_daily({}))
+        self.assertIsNone(dbt._parse_daily(None))
+
+
+class TestReadState(unittest.TestCase):
+    """状态机：v3/detail 为主，明确区分「活动不可用」与「凭据异常」。"""
+
     def setUp(self):
         dbt._code_cache.clear()
 
     def tearDown(self):
         dbt._code_cache.clear()
+        mock.patch.stopall()
+
+    def test_detail_ok_not_signed(self):
+        data = {"tasks": [{"campaign_code": "daily_signin", "task_status": 1,
+                           "daily_checkin": {"checked_in_today": False,
+                                             "reward": {"reward_amount": 200},
+                                             "continuous_days": 0}}]}
+        with mock.patch.object(dbt, "_detail", return_value=(data, "", "")):
+            st = dbt._read_state({"cookie": COOKIE})
+        self.assertEqual(st["state"], "ok")
+        self.assertFalse(st["signed"])
+        self.assertEqual(st["reward"], 200)
+
+    def test_detail_campaign_not_found_is_unavailable(self):
+        with mock.patch.object(dbt, "_detail",
+                               return_value=(None, "unavailable", "活动暂不可用")), \
+             mock.patch.object(dbt, "_campaign_hit", return_value=True):
+            st = dbt._read_state({"cookie": COOKIE})
+        self.assertEqual(st["state"], "unavailable")
+        self.assertFalse(st["signed"])
+        self.assertIn("暂不可用", st["msg"])
+        self.assertTrue(st["hit_v3"])
+
+    def test_detail_unavailable_but_account_not_hit(self):
+        with mock.patch.object(dbt, "_detail",
+                               return_value=(None, "unavailable", "x")), \
+             mock.patch.object(dbt, "_campaign_hit", return_value=False):
+            st = dbt._read_state({"cookie": COOKIE})
+        self.assertEqual(st["state"], "unavailable")
+        self.assertIn("未命中", st["msg"])
+
+    def test_detail_login_maps_login(self):
+        with mock.patch.object(dbt, "_detail",
+                               return_value=(None, "login", "登录已过期")):
+            st = dbt._read_state({"cookie": COOKIE})
+        self.assertEqual(st["state"], "login")
+
+    def test_detail_net_falls_back_to_landing(self):
+        routes = {dbt.EP_LAUNCH: _launch_ok(),
+                  dbt.EP_LANDING_GET: _landing(dbt.CH_MAIN, "今日签到领 200 额度")}
+        with mock.patch.object(dbt, "_detail", return_value=(None, "net", "HTTP -1")), \
+             mock.patch.object(dbt, "_req", _fake_req(routes)):
+            st = dbt._read_state({"cookie": COOKIE})
+        self.assertEqual(st["state"], "ok")
+        self.assertFalse(st["signed"])
+        self.assertEqual(st["reward"], 200)
+
+    def test_detail_net_fallback_also_fails_is_error(self):
+        routes = {dbt.EP_LAUNCH: (-1, "conn"), dbt.EP_LANDING_GET: (-1, "conn")}
+        with mock.patch.object(dbt, "_detail", return_value=(None, "net", "HTTP -1")), \
+             mock.patch.object(dbt, "_req", _fake_req(routes)):
+            st = dbt._read_state({"cookie": COOKIE})
+        self.assertEqual(st["state"], "error")
+
+
+class TestReadAccount(unittest.TestCase):
+    """read_account 只做字段映射：凭据有效时 ok=True（不误标「凭据异常」）。"""
 
     def test_no_cookie(self):
         r = dbt.read_account("t", {})
         self.assertFalse(r["ok"])
         self.assertIn("Cookie", r["error"])
 
-    def test_login_expired(self):
-        routes = {dbt.EP_LAUNCH: (200, {"code": dbt.ERR_LOGIN, "msg": "登录已过期"})}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)):
+    def test_login_state_marks_error(self):
+        with mock.patch.object(dbt, "_read_state",
+                               return_value={"state": "login", "signed": False,
+                                             "msg": "Cookie 已失效"}):
             r = dbt.read_account("t", {"cookie": COOKIE})
         self.assertFalse(r["ok"])
-        self.assertIn("重新登录", r["error"])
+        self.assertIn("失效", r["error"])
 
-    def test_no_campaign(self):
-        routes = {dbt.EP_LAUNCH: (200, {"code": 0, "data": None})}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)):
+    def test_unavailable_keeps_ok_true(self):
+        """活动停摆 → ok=True（否则前端误标「凭据异常」）+ campaign_state 标记。"""
+        with mock.patch.object(dbt, "_read_state",
+                               return_value={"state": "unavailable", "signed": False,
+                                             "msg": "活动暂不可用（上游切换/维护中，稍后自动恢复）",
+                                             "hit_v3": True}):
             r = dbt.read_account("t", {"cookie": COOKIE})
-        self.assertFalse(r["ok"])
-        self.assertIn("没有进行中的签到活动", r["error"])
+        self.assertTrue(r["ok"])
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["extra"]["campaign_state"], "unavailable")
+        self.assertFalse(r["extra"]["can_sign_in"])
+        self.assertIn("暂不可用", r["extra"]["campaign_note"])
 
-    def test_network_error(self):
-        routes = {dbt.EP_LAUNCH: (-1, "conn reset")}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)):
-            r = dbt.read_account("t", {"cookie": COOKIE})
-        self.assertFalse(r["ok"])
-        self.assertIn("网络异常", r["error"])
-
-    def test_not_signed_yet(self):
-        routes = {dbt.EP_LAUNCH: _launch_ok(),
-                  dbt.EP_LANDING_GET: _landing(dbt.CH_MAIN, "今日签到领 200 额度")}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)):
+    def test_ok_not_signed(self):
+        with mock.patch.object(dbt, "_read_state",
+                               return_value={"state": "ok", "signed": False, "reward": 200,
+                                             "streak": 0, "last_date": "2026-11-20"}):
             r = dbt.read_account("t", {"cookie": COOKIE})
         self.assertTrue(r["ok"])
         self.assertFalse(r["signed_today"])
         self.assertTrue(r["extra"]["can_sign_in"])
-        self.assertEqual(r["extra"]["campaign_group_code"], "cg_2026")
         self.assertEqual(r["extra"]["today_reward"], 200)
-        self.assertEqual(r["extra"]["checkin_title"], "今日签到领 200 额度")
+        self.assertEqual(r["extra"]["last_checkin_date"], "2026-11-20")
         self.assertEqual(r["credits"]["remain"], 0)   # 无余额接口，不编造
 
-    def test_already_signed(self):
-        routes = {dbt.EP_LAUNCH: _launch_ok(),
-                  dbt.EP_LANDING_GET: _landing(dbt.CH_DONE, "今日已签到")}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)):
+    def test_ok_signed(self):
+        with mock.patch.object(dbt, "_read_state",
+                               return_value={"state": "ok", "signed": True, "reward": 200,
+                                             "streak": 5}):
             r = dbt.read_account("t", {"cookie": COOKIE})
         self.assertTrue(r["ok"])
         self.assertTrue(r["signed_today"])
         self.assertFalse(r["extra"]["can_sign_in"])
-        self.assertEqual(r["extra"]["checkin_title"], "今日已签到")
+        self.assertEqual(r["extra"]["streak_days"], 5)
 
-    def test_landing_login_expired(self):
-        routes = {dbt.EP_LAUNCH: _launch_ok(),
-                  dbt.EP_LANDING_GET: (200, {"code": dbt.ERR_LOGIN, "msg": "登录已过期"})}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)):
+    def test_error_state(self):
+        with mock.patch.object(dbt, "_read_state",
+                               return_value={"state": "error", "signed": False,
+                                             "msg": "签到状态查询失败（HTTP -1）"}):
             r = dbt.read_account("t", {"cookie": COOKIE})
         self.assertFalse(r["ok"])
-        self.assertIn("重新登录", r["error"])
+        self.assertIn("查询失败", r["error"])
 
-    def test_manual_code_skips_launch(self):
-        ent = {"cookie": COOKIE, "campaign_group_code": "cg_manual"}
-        routes = {dbt.EP_LANDING_GET: _landing(dbt.CH_MAIN)}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)) as m:
-            r = dbt.read_account("t", ent)
-        self.assertTrue(r["ok"])
-        paths = [c.args[1] for c in m.call_args_list]
-        self.assertNotIn(dbt.EP_LAUNCH, paths)          # 没打 launch
-        self.assertIn(dbt.EP_LANDING_GET, paths)
+
+class TestDeviceIds(unittest.TestCase):
+    """设备指纹派生（2026-12-01 真机实测的关键：19 位数字形态才被上游接受）。"""
+
+    def test_deterministic_and_19_digits(self):
+        c = "sessionid=abc123; uid_tt=u1"
+        a = dbt._device_ids(c)
+        b = dbt._device_ids(c)
+        self.assertEqual(a, b)                     # 同账号跨调用稳定
+        self.assertEqual(len(set(a)), 3)           # dev/web/tea 三值互异
+        for v in a:
+            self.assertEqual(len(v), 19)
+            self.assertTrue(v.isdigit())
+
+    def test_different_accounts_differ(self):
+        self.assertNotEqual(dbt._device_ids("sessionid=a")[0],
+                            dbt._device_ids("sessionid=b")[0])
+
+    def test_missing_session_falls_back(self):
+        self.assertEqual(len(dbt._device_ids("")[0]), 19)
+
+    def test_query_contains_device_fingerprint(self):
+        q = dbt._query_v3("sessionid=abc")
+        self.assertIn("device_id=", q)
+        self.assertIn("web_id=", q)
+        self.assertIn("tea_uuid=", q)
+        self.assertIn("samantha_web=1", q)
+        self.assertIn("pc_version=", q)
+        # device_id 必须是 19 位数字（空值/16 位会被上游判 campaign not found）
+        dev = q.split("device_id=")[1].split("&")[0]
+        self.assertEqual(len(dev), 19)
+        self.assertTrue(dev.isdigit())
+
+
+class TestCheckinHttp(unittest.TestCase):
+    def test_success_parses_reward_and_idempotent(self):
+        resp = (200, {"code": 0, "data": {"checked_in": True, "idempotent": True,
+                                          "reward_amount": 200, "continuous_days": 3}})
+        with mock.patch.object(dbt, "_req", return_value=resp) as m:
+            ok, msg, data = dbt.checkin_http({"cookie": COOKIE})
+        self.assertTrue(ok)
+        self.assertEqual(data["reward_amount"], 200)
+        self.assertTrue(data["idempotent"])
+        path = m.call_args.args[1]
+        self.assertTrue(path.startswith(dbt.EP_LANDING_CHECKIN + "?"))
+        self.assertEqual(m.call_args.args[2], {"scene": dbt.V3_GROUP})
+
+    def test_upstream_710010702_not_retried(self):
+        with mock.patch.object(dbt, "_req", return_value=(200, {"code": 710010702, "msg": "系统错误"})) as m:
+            ok, msg, data = dbt.checkin_http({"cookie": COOKIE})
+        self.assertFalse(ok)
+        self.assertIn("不重试", msg)
+        self.assertEqual(m.call_count, 1)          # 单次，绝无重试
+
+    def test_network_error(self):
+        with mock.patch.object(dbt, "_req", return_value=(-1, "conn")):
+            ok, msg, _ = dbt.checkin_http({"cookie": COOKIE})
+        self.assertFalse(ok)
+        self.assertIn("HTTP", msg)
+
+    def test_checked_in_false_is_failure(self):
+        with mock.patch.object(dbt, "_req",
+                               return_value=(200, {"code": 0, "data": {"checked_in": False}})):
+            ok, msg, _ = dbt.checkin_http({"cookie": COOKIE})
+        self.assertFalse(ok)
 
 
 class TestRunTask(unittest.TestCase):
+    """2026-12-01 定稿：v3/detail 状态 + HTTP 直签（派生设备指纹）。
+    - 单次提交、失败绝不重试
+    - 成功以回读 detail 翻转 checked_in_today 为准
+    - 活动不可用/无任务时不提交"""
+
     def setUp(self):
         dbt._code_cache.clear()
-        # 浏览器兜底在单测里必须 mock，否则会真拉起 Chromium 卡死；
-        # 默认返回失败，各测试可临时改 return_value 验证兜底成功路径。
-        self.bc = mock.patch.object(
-            dbt, "browser_checkin",
-            return_value=(False, "浏览器兜底失败", None)).start()
+        self.ci = mock.patch.object(
+            dbt, "checkin_http",
+            return_value=(False, "上游拒绝（710010702 风控码），本次不重试", None)).start()
+        self.rs = mock.patch.object(
+            dbt, "_read_state",
+            return_value={"state": "ok", "signed": False, "reward": 200,
+                          "streak": 0}).start()
 
     def tearDown(self):
         dbt._code_cache.clear()
         mock.patch.stopall()
+
+    def test_browser_fallback_removed(self):
+        """锁死：适配器不得再持有 playwright 注入 Cookie 代点入口。"""
+        self.assertFalse(hasattr(dbt, "browser_checkin"),
+                         "browser_checkin 已移除，若恢复视为回退")
+        self.assertFalse(hasattr(dbt, "_checkin_via_browser"))
 
     def test_unknown_task_key(self):
         r = dbt.run_task("t", {"cookie": COOKIE}, "badkey")
@@ -301,104 +444,90 @@ class TestRunTask(unittest.TestCase):
         r = dbt.run_task("t", {}, "checkin")
         self.assertFalse(r["ok"])
 
-    def test_already_today(self):
-        routes = {dbt.EP_LAUNCH: _launch_ok(),
-                  dbt.EP_LANDING_GET: _landing(dbt.CH_DONE, "今日已签到")}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)):
-            r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
+    def test_already_signed(self):
+        self.rs.return_value = {"state": "ok", "signed": True, "reward": 200, "streak": 5}
+        r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
         self.assertTrue(r["ok"])
         self.assertEqual(r["flag"], "ALREADY_TODAY")
-        self.assertIn("今日已签到", r["msg"])
+        self.assertIn("连签 5 天", r["msg"])
+        self.ci.assert_not_called()                # 已签绝不重复提交
 
-    def test_checkin_success_with_reward(self):
-        # checkin 响应不带完成页文案 → 补拉落地页（此时已翻转为 CH_DONE）解析奖励
-        m = _StatefulReq()
-        with mock.patch.object(dbt, "_req", m):
+    def test_unavailable_no_submit(self):
+        self.rs.return_value = {"state": "unavailable", "signed": False,
+                                "msg": "活动暂不可用（上游切换/维护中，稍后自动恢复）"}
+        r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["flag"], "UNAVAILABLE")
+        self.ci.assert_not_called()
+
+    def test_login_and_error_report_directly(self):
+        for st, expect in (({"state": "login", "signed": False, "msg": "登录已过期"},
+                            "重新登录"),
+                           ({"state": "error", "signed": False, "msg": "查询失败"},
+                            "查询失败")):
+            self.rs.return_value = st
+            r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
+            self.assertFalse(r["ok"])
+            self.assertIn(expect, r["msg"])
+            self.ci.assert_not_called()
+
+    def test_unsigned_default_manual_no_submit(self):
+        """未签默认不代签（领取被限死在客户端上下文）：不发写请求、给出准确指引。"""
+        r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["flag"], "MANUAL_SIGN")
+        self.assertIn("每日签到", r["msg"])
+        self.assertIn("200 额度", r["msg"])
+        self.ci.assert_not_called()                # 默认零写请求
+
+    def test_unsigned_env_flag_tries_once(self):
+        """显式实验开关下只提交一次，失败即转手工（绝不重试）。"""
+        with mock.patch.dict("os.environ", {"DOUBAO_TRY_HTTP_CHECKIN": "1"}):
+            r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["flag"], "MANUAL_SIGN")
+        self.ci.assert_called_once()
+
+    def test_checkin_success_confirmed_by_detail_flip(self):
+        """HTTP 成功 + 回读 detail 翻转为已签 → SUCCESS + 奖励/连签。"""
+        seq = [{"state": "ok", "signed": False, "reward": 200},
+               {"state": "ok", "signed": True, "reward": 200, "streak": 1}]
+        self.rs.side_effect = seq
+        with mock.patch.object(dbt, "checkin_http",
+                               return_value=(True, "", {"checked_in": True, "idempotent": True,
+                                                        "reward_amount": 200,
+                                                        "continuous_days": 1})), \
+             mock.patch.dict("os.environ", {"DOUBAO_TRY_HTTP_CHECKIN": "1"}):
             r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
         self.assertTrue(r["ok"])
         self.assertEqual(r["flag"], "SUCCESS")
-        self.assertEqual(r["gain"], 200)                 # 补拉落地页解析到奖励
-        self.assertIn("+200 额度", r["msg"])
+        self.assertEqual(r["gain"], 200)
+        self.assertIn("连签 1 天", r["msg"])
+        self.assertEqual(self.rs.call_count, 2)
 
-    def test_checkin_success_reward_from_checkin_page(self):
-        # checkin 响应自带完成页文案时，不再补拉 landing
-        done_page = {"title": "今日签到领 100 额度"}
+    def test_checkin_success_but_detail_unconfirmed(self):
+        with mock.patch.object(dbt, "checkin_http",
+                               return_value=(True, "", {"checked_in": True, "reward_amount": 200})), \
+             mock.patch.dict("os.environ", {"DOUBAO_TRY_HTTP_CHECKIN": "1"}):
+            r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["flag"], "SUCCESS")
+        self.assertIn("稍后刷新", r["msg"])
 
-        def _req(ent, path, body=None, timeout=25):
-            if path == dbt.EP_LAUNCH:
-                return _launch_ok()
-            if path == dbt.EP_LANDING_GET:
-                return _landing(dbt.CH_MAIN)
-            if path == dbt.EP_LANDING_CHECKIN:
-                return (200, {"code": 0,
-                              "data": {"checked_in": True, "complete_page_info": done_page}})
-            return (200, {"code": 0, "data": {}})
+    def test_unsigned_no_reward_no_fabrication(self):
+        self.rs.return_value = {"state": "ok", "signed": False}
+        r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
+        self.assertFalse(r["ok"])
+        self.assertIn("每日签到", r["msg"])
+        self.assertNotIn("额度", r["msg"].split("每日签到")[1].split("（看板")[0])
 
-        m = mock.Mock(side_effect=_req)
+    def test_no_write_request_by_default(self):
+        """默认零上游请求：状态走 _read_state（已 mock），不碰 _req、不调 checkin。"""
+        m = _fake_req({})
         with mock.patch.object(dbt, "_req", m):
-            r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
-        self.assertTrue(r["ok"])
-        self.assertEqual(r["gain"], 100)
-        paths = [c.args[1] for c in m.call_args_list]
-        self.assertEqual(paths.count(dbt.EP_LANDING_GET), 1)   # 只查了 1 次状态
-
-    def test_checkin_missing_checked_in(self):
-        routes = {dbt.EP_LAUNCH: _launch_ok(),
-                  dbt.EP_LANDING_GET: _landing(dbt.CH_MAIN),
-                  dbt.EP_LANDING_CHECKIN: (200, {"code": 0, "data": {}})}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)):
-            r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
-        self.assertFalse(r["ok"])
-        self.bc.assert_called_once()              # API 未完成 → 降级浏览器
-        self.assertIn("浏览器兜底", r["msg"])
-
-    def test_checkin_business_error(self):
-        routes = {dbt.EP_LAUNCH: _launch_ok(),
-                  dbt.EP_LANDING_GET: _landing(dbt.CH_MAIN),
-                  dbt.EP_LANDING_CHECKIN: (200, {"code": 500001, "msg": "活动太火爆"})}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)):
-            r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
-        self.assertFalse(r["ok"])
-        self.bc.assert_called_once()              # 非登录类业务错误 → 降级浏览器
-        self.assertIn("活动太火爆", r["msg"])     # 原因保留原 msg
-        self.assertIn("浏览器兜底", r["msg"])
-
-    def test_checkin_login_expired(self):
-        routes = {dbt.EP_LAUNCH: _launch_ok(),
-                  dbt.EP_LANDING_GET: _landing(dbt.CH_MAIN),
-                  dbt.EP_LANDING_CHECKIN: (200, {"code": dbt.ERR_LOGIN, "msg": "登录已过期"})}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)):
-            r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
-        self.assertFalse(r["ok"])
-        self.bc.assert_not_called()              # 登录态问题兜底也救不了，不拉浏览器
-        self.assertIn("重新登录", r["msg"])
-
-    def test_launch_error_paths(self):
-        cases = [
-            ((-1, "x"), None, "浏览器兜底"),                          # 网络 → 降级浏览器
-            ((200, {"code": dbt.ERR_LOGIN}), "重新登录", None),      # 登录 → 直报
-            ((200, {"code": 0, "data": None}), "没有进行中的签到活动", None),
-        ]
-        for resp, expect_msg, expect_fallback in cases:
-            routes = {dbt.EP_LAUNCH: resp}
-            with mock.patch.object(dbt, "_req", _fake_req(routes)):
-                r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
-            self.assertFalse(r["ok"])
-            if expect_msg:
-                self.assertIn(expect_msg, r["msg"])
-            if expect_fallback:
-                self.assertIn(expect_fallback, r["msg"])
-
-    def test_fallback_browser_success(self):
-        # API 网络失败 → 浏览器兜底成功（验证 SUCCESS_BROWSER 分支）
-        self.bc.return_value = (True, "浏览器访问豆包 agent-explore 已完成签到（200 额度）", None)
-        routes = {dbt.EP_LAUNCH: (-1, "conn")}
-        with mock.patch.object(dbt, "_req", _fake_req(routes)):
-            r = dbt.run_task("t", {"cookie": COOKIE}, "checkin")
-        self.assertTrue(r["ok"])
-        self.assertEqual(r["flag"], "SUCCESS_BROWSER")
-        self.assertIn("200 额度", r["msg"])
-        self.bc.assert_called_once()
+            dbt.run_task("t", {"cookie": COOKIE}, "checkin")
+        self.assertEqual(m.call_args_list, [])
+        self.ci.assert_not_called()
 
 
 class TestParseReward(unittest.TestCase):

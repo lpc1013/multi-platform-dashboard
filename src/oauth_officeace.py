@@ -513,6 +513,15 @@ _OFFICEACE_CAPTURE_JS = r"""(() => {
     if (a && a.href) grab(a.href); } catch (err) {} }, true);
   const scan = () => { try { parseCb(); } catch (e) {} };
   scan();
+  // 2026-12-21：回调中转页需要再点一下「打开 OfficeAce」链接才会触发 officeclaw:// 原生跳转。
+  // 发现锚点即自动点击一次（用户反馈「输完验证码还有一道」的第二种形态）。
+  const autoOpen = () => { try {
+    if (window.__oc_clicked) return;
+    const a = document.querySelector('a[href^="officeclaw://"]');
+    if (a) { window.__oc_clicked = true; grab(a.href);
+      setTimeout(() => { try { a.click(); } catch (e) {} }, 60); }
+  } catch (e) {} };
+  setInterval(autoOpen, 500);
   try { new MutationObserver(scan).observe(document.documentElement,
        {childList:true, subtree:true, attributes:true}); } catch (e) {}
   try { setInterval(scan, 400); } catch (e) {}
@@ -666,9 +675,39 @@ def _run_officeace_sms_job_inner(job, phone, name, on_success):
             startfile_tried = False
             last_poll_note = ""
             gui_warned = False
+            consent_n = 0
+            consent_last = 0.0
+            consent_warned = False
             while time.time() < deadline:
                 if form_ok and job.get("code") and not job.get("code_submitted"):
                     _hw_submit_code(page, ctx, job, job["code"])
+
+                # ②' 授权确认页（2026-12-21）：短信验证码提交后，华为云 portal 还会跳一道
+                #     「授权/同意并继续」确认页。此前 OfficeACE 链路没人代点，用户会看到
+                #     “输完验证码还有一道”，不手动点就永远等不到 officeclaw 回调。
+                #     复用 CodeArts 已验证的同意页代点（先勾协议 checkbox 再点按钮）。
+                _u = ""
+                try:
+                    _u = page.url or ""
+                except Exception:
+                    _u = ""
+                _is_portal = ("/portal" in _u or "codearts.huaweicloud.com" in _u) \
+                    and "authui" not in _u and "auth.huaweicloud.com" not in _u
+                if _is_portal and time.time() - consent_last > 1.6 and consent_n < 20:
+                    consent_last = time.time()
+                    try:
+                        from oauth_codearts import _codearts_click_consent
+                        _cr = _codearts_click_consent(page)
+                    except Exception:
+                        _cr = "none"
+                    if _cr == "clicked":
+                        consent_n += 1
+                        job["result"] = "登录成功，已进入授权确认页，正在代点「同意/授权」…"
+                    elif consent_n >= 4 and not consent_warned:
+                        consent_warned = True
+                        _pull_window_front(ctx)
+                        job["result"] = ("已登录，但授权确认页没找到可点的「同意/授权」按钮，"
+                                         "窗口已拉回屏幕，请手动点一下授权。")
                 # ① 官方 poll（主路径，2026-10-22）：GUI 收到 officeclaw:// 后 host 侧
                 #    登记 code，轮询 /api/login/oauth/poll 取。~每 1.4s 一次。
                 code = cb_state = None

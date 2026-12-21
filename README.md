@@ -12,7 +12,7 @@
 
 | 平台 | 说明 | 签到 / 任务 |
 |---|---|---|
-| WorkBuddy | 账号状态与积分 | 每日签到 / 派小猫 / 打招呼 |
+| WorkBuddy | 账号状态与积分 | 每日签到 / 派小猫 / 打招呼 / **连签+**（抽奖·补签·连登奖励） |
 | WorkBuddy 国际版 | 网页登录链路（Keycloak SSO → 控制台换 token） | 签到 |
 | MiniMax | 多账号（三重身份 + 双令牌，RT 一次性轮换） | 签到 |
 | 百度 DuMate | 网页版 + 本地客户端导入（BDUSS 解密） | 签到 |
@@ -177,11 +177,15 @@ python backup_creds.py load <文件>.creds # 恢复（默认不覆盖已有文�
 
 ---
 
-## OpenAI 兼容反代（5 上游统一账号池 + DS-Flash 聚合）
+## OpenAI 兼容反代（4 上游统一账号池 + DS-Flash 聚合）
 
-后端内置 OpenAI 兼容端点，把 **CodeArts / OfficeACE / TeleAgent / Tabbit / WorkBuddy 国际版**
-五个上游的模型额度统一暴露为本机 API。任何支持自定义 `base_url` 的客户端
+后端内置 OpenAI 兼容端点，把 **CodeArts / OfficeACE / 千问办公 / WorkBuddy 国际版**
+四个上游的模型额度统一暴露为本机 API。任何支持自定义 `base_url` 的客户端
 （Cherry Studio、ChatBox、openai sdk 等）都可直接接入。
+
+> Tabbit 不接入反代池（2026-12-01 用户定案）：它的账号登录、额度与签到仍在
+> 看板里维护，但**不提供任何模型通道**，请求带 `TB-` / `tb:` 前缀直接 400
+> （`tabbit_not_proxied`），不会像以前那样误落到 CodeArts 回「无权调用该模型」。
 
 此外还提供一个**虚拟模型 `ds-flash`**：把散落在多个平台、多个账号上的所有
 **DeepSeek-V4.1-Flash**（含 WB 国际版免费行与付费行）聚合成**一个接口**，
@@ -191,7 +195,7 @@ python backup_creds.py load <文件>.creds # 恢复（默认不覆盖已有文�
 ### 端点
 
 ```
-GET  http://127.0.0.1:8799/v1/models            # 模型列表（实测 66 个）
+GET  http://127.0.0.1:8799/v1/models            # 模型列表（实测 75 个）
 POST http://127.0.0.1:8799/v1/chat/completions  # 流式透传 / 非流式聚合
 ```
 
@@ -210,19 +214,57 @@ POST http://127.0.0.1:8799/v1/chat/completions  # 流式透传 / 非流式聚合
 | model 形态 | 上游 | 说明 |
 |---|---|---|
 | `ds-flash` / `deepseek-v4.1-flash` / `ds4.1-flash` | **DS-Flash 统一池** | 多平台 DeepSeek-V4.1-Flash 聚合：负载均衡 + 故障转移（见下节） |
-| `wb:xxx` | WorkBuddy 国际版 | 如 `wb:auto`、`wb:gpt-6-astra`、`wb:glm-5.3` |
-| `tb:xxx` | Tabbit | 如 `tb:默认`、`tb:Kimi-K3`、`tb:GLM-5.3` |
+| `wb:xxx` / `WB-xxx` | WorkBuddy 国际版 | 如 `wb:auto`、`wb:gpt-6-astra`、`WB-glm-5.3` |
+| `TB-xxx` / `tb:xxx` | ❌ 不路由 | Tabbit 已移出反代池，直接 400 `tabbit_not_proxied` |
 | 命中 TeleAgent 目录 | TeleAgent | 如 `chat-*` |
 | 其余 / 空（除 ds-flash 系列） | CodeArts | 默认上游 |
 
 > 注意：`deepseek-v4.1-flash` 现在**直接路由到 DS-Flash 统一池**（不再单独走 CodeArts），
-> 由统一池在 CodeArts / WB国际版 / Tabbit / 果办 之间分发；这样不论哪个客户端写 `deepseek-v4.1-flash`
+> 由统一池在 CodeArts / WB国际版 / 果办 / 千问办公 之间分发；这样不论哪个客户端写 `deepseek-v4.1-flash`
 > 还是 `ds-flash`，都能享受多账号聚合与故障转移。`wb:deepseek-v4.1-flash` 仍走国际版单上游。
 
 **CodeArts ↔ OfficeACE 交集名归 CodeArts**（福利免费额度优先）；仅当模型存在于 OfficeACE
 目录且不在 CodeArts 目录时，才改走果办网关。
 
-### 模型清单（实测 66 个，另含虚拟模型 `ds-flash`）
+### 三种方言：chat / messages / responses（2026-12-01）
+
+同一端口同时收三种协议，全部落到同一条 `relay` 管道（重试、排队心跳、账号池、审计都共用）：
+
+| 端点 | 客户端 | 内部实现 |
+|---|---|---|
+| `POST /v1/chat/completions` | Cherry Studio / Cline / 自写脚本 | 原生 |
+| `POST /v1/messages` | **Claude Code** / Anthropic SDK | `compat_api.messages`：请求翻成 chat，响应翻成 Anthropic 事件流 |
+| `POST /v1/responses` | **Codex CLI** / OpenAI Responses SDK | `compat_api.responses`：同上，翻成 `response.*` 事件 |
+
+翻译覆盖：文本流、结构化工具调用（`tool_use` ↔ `tool_calls` ↔ `function_call`）、
+system / instructions、多轮 `tool_result` / `function_call_output` 回传、图片（base64 → data URI）、
+`text.format: json_schema` → `response_format`。**不覆盖** thinking 块（上游思考已折进 `<think>` 正文）、
+Responses 的 store / 文件 / 内置工具。
+
+```bat
+:: Claude Code（它会在 base 后面自动拼 /v1/messages）
+set ANTHROPIC_BASE_URL=http://127.0.0.1:8799
+set ANTHROPIC_AUTH_TOKEN=sk-local
+set ANTHROPIC_MODEL=CA-GLM-5.2
+claude
+```
+
+```toml
+# ~/.codex/config.toml（Codex CLI）
+model_provider = "local"
+model = "CA-GLM-5.2"
+
+[model_providers.local]
+name = "local"
+base_url = "http://127.0.0.1:8799/v1"
+wire_api = "responses"
+env_key = "OPENAI_API_KEY"   # 值随便填，本机默认不校验
+```
+
+> 设了 `DASHBOARD_PROXY_API_KEY` 时，Anthropic 客户端用 `x-api-key` 头、OpenAI 客户端用
+> `Authorization: Bearer`，两种都可（`gate()` 两个都认）。
+
+### 模型清单（实测 75 个，另含虚拟模型 `ds-flash`）
 
 - **虚拟聚合模型 `ds-flash`**：见下节；别名 `deepseek-v4.1-flash` / `ds4.1-flash`
 - **CodeArts 福利模型（每日免费额度，自动带 `maas_type: benefit`）**：
@@ -232,8 +274,8 @@ POST http://127.0.0.1:8799/v1/chat/completions  # 流式透传 / 非流式聚合
 - **WorkBuddy 国际版（`wb:` 前缀，31 个）**：含 `wb:auto`、`wb:default-model`、
   `wb:deepseek-v4.1-flash`、`wb:hy3`、`wb:step-5-preview`、`wb:gpt-6-*`、`wb:glm-*`、
   `wb:kimi-*`、`wb:gemini-*`、`wb:grok-4.7` 等
-- **Tabbit（`tb:` 前缀，24 个）**：含 `tb:默认`、`tb:Kimi-K3`、`tb:GLM-5.3`、
-  `tb:DeepSeek-V4.1-Flash`、`tb:Qwen3.8-Max`、`tb:Doubao-Seed-2.1-*` 等
+- **千问办公（`QW-` 前缀）**：档位模型，如 `QW-deepseek-flash`
+- **Tabbit**：不提供模型（已移出反代池，仅保留账号/额度/签到）
 
 ### DS-Flash 统一池（多平台 DeepSeek-V4.1-Flash 聚合入口）
 
@@ -248,21 +290,35 @@ POST http://127.0.0.1:8799/v1/chat/completions  # 流式透传 / 非流式聚合
 **实现要点**（`src/openai_proxy.py` 的 DS-Flash 一节，复用既有 `_pool_*` 体系，零侵入）：
 
 - **通道注册表**：虚拟模型 → N 个通道 `(平台, 模型行)`，每个账号一行都是一个独立通道。
-  默认注册 5 类通道：WB国际版 `deepseek-v4.1-flash`（免费行）、WB国际版 `deepseek-v4.1-flash-sg`
-  （付费行，消耗积分）、Tabbit `DeepSeek-V4.1-Flash`（思考模型）、CodeArts `deepseek-v4.1-flash`
-  （福利免费额度）、果办 OfficeACE `deepseek-v4.1-flash`（网关额度独立）。
-  实测 2 个 WB 号×2 行 + 1 个 Tabbit + 2 个 CodeArts + 2 个果办 = **9 通道**。
-- **负载均衡**（环境变量 `DSFLASH_STRATEGY` 切换）：
-  - `round_robin`（默认）：轮询，**绝对均匀**，每通道命中次数一致；
-  - `least_conn`：挑**在途最少**的通道，天然适配并发突发；
-  - `weighted`：按权重展开轮询。
-  - 另加**每通道并发上限**约束（CodeArts=3，果办=16，其余=64）：超过上限的通道直接跳过，避免把单通道打爆。
+  默认注册的通道：WB国际版 `@deepseek_free`（限免行，运行时按目录解析）、WB国际版
+  `deepseek-v4.1-flash-sg`（付费行，消耗积分）、CodeArts `deepseek-v4.1-flash-1017`
+  （福利免费额度）、果办 OfficeACE `deepseek-v4.1-flash`（网关额度独立）、千问办公
+  `deepseek-flash`、小浣熊 `@deepseek`、灵犀 `@deepseek`（后两者模型行名带快照日期后缀，
+  由适配器按该号目录运行时解析）。**Tabbit 通道已移除**（不接入反代池）。
+- **调度策略（2026-12-21 定案）：先免费 → 先到期先用 → 到期自动切流**。用户口径：
+  「优先用免费的，然后是最近就要到期的（每日送的积分优先），比如明天到期、后天到期的优先用」。
+  - 排序键在 `src/quota_rank.py`（纯核算、不打网络）：`account_sort_key` = `(tier, 无到期, 到期时刻, 平台, 账号)`
+    ——`tier=0` 是免费层（WB 国际版限免活动、OfficeACE 每日免费余额 > 0），`tier=1` 是付费积分层；
+    同层按**最早到期时刻升序**，无到期垫底。到期格式由 `parse_expire` 统一（6 种实测格式：
+    `YYYY-MM-DD HH:MM:SS` / ISO `Z` / `+08:00` / epoch 秒·毫秒）。
+  - `round_robin`（默认，**分层轮询**）：先只在最优先的到期档里轮转（档 = `(tier, 到期时刻)`），
+    档内全部饱和（在途 ≥ 并发上限）或全冷却才降档；避免纯优先级把一个号打爆。
+  - `@deepseek_free` 哨兵：WB 国际版限免活动（`GET /v3/config` 的 `modelPromotions` / 目录
+    `x0.00` 行）**到期后解析为空串 → 该通道自动退出**，流量自动落到下一个免费通道或付费行，
+    无需人工切流；`_wbai_quota_info` 同时算「免费包/积分包最早到期」给排序用。
+  - `least_conn`：挑在途最少的通道，天然适配并发突发；`weighted`：按权重展开轮询；
+    `expiry`：纯到期优先（始终取排序最前）。
+  - 每通道并发上限约束（CodeArts=3，果办=16，千问=4，其余=64）：超过上限的通道直接跳过。
+  - 到期数据来自各平台 `read_account`，TTL 缓存 120s（`_dsflash_quota_*`），热路径只读缓存、
+    后台线程补算；`webapi._pool_quota_compute` 算好的行回灌缓存，看板开着时排序即时准确。
+- **小浣熊每日积分为 7 天有效**（`daily_grant` 流水带 `expire_at`，实测发放日+6~7 天，
+  非当日过期）→ 按用户口径「不是当日过期就不加」：**不加每日积分条**，但其到期时刻纳入池排序。
 - **被动健康 + 短冷却故障转移**：首帧只要带任何错误标记（error_code / error 对象 / 网关原生
   `code` / 解析失败）→ 冷却该通道并自动换下一个；客户端完全无感（换通道发生在首个字节之前）。
   - 账号级硬限（401/403/额度耗尽）→ 长冷却（复用 `_pool_cool`，默认 30 分钟）；
   - 国际版模型行限流（6004/429）→ 按重置时刻精确冷却（复用 `_wbai_ml_hit`）；
   - 其余瞬时态（5xx/空流/超时）→ 短冷却 **60s**，不永久拉黑。
-- **思考模型观感**：命中 Tabbit 通道时自动包 SSE 心跳，防客户端「几秒无字节即取消」。
+- **思考模型观感**：命中思考型通道（`<think>` 折叠进正文）时自动包 SSE 心跳，防客户端「几秒无字节即取消」。
 - **可观测**：`/v1/models` 列出 `ds-flash`；`/api/proxy_info` 返回 `dsflash` 段（虚拟模型 / 策略 /
   各通道在途数 / 并发上限 / 冷却状态）；前端「反代」面板有独立的 **DS-Flash 统一池**卡片实时展示。
 
@@ -326,12 +382,16 @@ WorkBuddy 网关**按「模型行」限流，不是账号级**。错误 chunk �
 - **审计**：每次调用落一条 `[proxy:<上游>] <model> acct=<账号> ...` 日志（流式记耗时/行数/token，
   非流式同样记账），看板日志区可见；按日/按模型聚合写入 `proxy_usage.json`，
   并记录 `provider / acct` 维度供额度面板反查
-- **思考模型**：`deepseek-v4.1-flash` / `ds-flash`（命中 Tabbit 通道时）等思考模型的 `thinking`
+- **思考模型**：`deepseek-v4.1-flash` / `ds-flash` 等思考模型的 `thinking`
   内容会包进 `<think>…</think>` 并入 `content` 流（多数客户端不渲染 `reasoning_content`），
   出错/中断/只有思考三条路径都会闭合标签
 - **续期边界**：代理**不触发**浏览器静默续登（避免客户端启动拉模型列表时随机弹窗）；
   凭据过期返回 503 并提示到看板续期，签到/续期按钮会自动续
 - **上游限制**：`tool_choice` 对象形态上游报参数错；超限返回 429 原样透传；每日额度按账号计
+- **Tabbit 不在反代里**：`TB-` / `tb:` 前缀直接 400（`tabbit_not_proxied`），
+  不会静默落到 CodeArts 撞「无权调用该模型」；账号/额度/签到不受影响
+- **agent 方言**：`/v1/messages` 与 `/v1/responses` 由 `compat_api.py` 翻译到同一条 chat 管道，
+  详见上文「三种方言」；工具往返已实测（CodeArts 上 `list_dir` 调用 → `tool_result` → 收尾回答）
 
 ```python
 # Python 验证（ds-flash 走统一池；deepseek-v4.1-flash 是等价别名）
@@ -365,6 +425,11 @@ python -m pytest tests/ -q          # 212 项，全绿
   限免模型的用量只能靠反代自记账，故只统计**经过本机代理**的调用。
 - **OfficeACE 需独占客户端宿主**：无人值守刷新会临时接管 ServiceHost，
   用完必须回收并清理 `runtime-state.json` 里的死 pid，否则客户端 GUI 拒绝启动。
+- **OfficeACE 未订购套餐（`subscribe_status=UNSUBSCRIBED`）**：华为云账号没订 OfficeACE 时，
+  `/v1/subscription` 返回 `{"subscribe_status":"UNSUBSCRIBED"}`、`/bonus/claim` 返回 403
+  `OfficeAce.11020604`。此时 AK/SK 与登录态**都是正常的**（IAM caller-identity 200），
+  只是签到接口没有权限，重登无效。面板把它标成「未订购套餐 / 未订购套餐 · 签到不可用」，
+  且不再计入「今日已签到 x/y」的分母。
 
 ---
 

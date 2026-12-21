@@ -135,6 +135,59 @@ def _keepalive_loop():
         time.sleep(interval_s)
 
 
+def _fast_keepalive_loop():
+    """短命凭证保活（2026-12-21）：CodeArts STS 仅 1 小时，4 小时巡检来不及。
+    每 5 分钟只检查 CodeArts 临期账号并续期（有 refresh_token 走 DPoP，无则走
+    存档 SSO 会话静默续登），让账号真正持续有效，不再出现「放半天就失效」。"""
+    time.sleep(45)
+    while True:
+        try:
+            try:
+                import platforms.codearts as _ca
+            except Exception:
+                _ca = None
+            if _ca is not None and hasattr(_ca, "keepalive_tick"):
+                res = _ca.keepalive_tick()
+                for nm, ok, msg in res or []:
+                    if ok:
+                        print("[keepalive-ca] %s 续期成功 %s" % (nm, msg or ""))
+                    else:
+                        print("[keepalive-ca] %s 续期未成功：%s" % (nm, (msg or "")[:100]))
+        except Exception as e:
+            print("[keepalive-ca] 巡检异常：%s" % str(e)[:120])
+        time.sleep(300)
+
+
+def _pool_quota_warm():
+    """启动预热反代面板额度缓存（2026-12-21）。每个上游并发读一遍塞进
+    webapi.Handler._PQ_CACHE，首次进面板即命中。失败静默（下次请求现算）。"""
+    import time as _t
+    _t.sleep(2)          # 等 serve_forever 起来，别和启动窗口抢资源
+    try:
+        import webapi as _wa
+    except Exception:
+        return
+    pids = ("codearts", "officeace", "workbuddy_intl", "qwenwork",
+            "raccoon", "lingxi", "tabbit")
+    for pid in pids:
+        try:
+            key = {"workbuddy_intl": "wbai"}.get(pid, pid)
+            accs = None
+            import openai_proxy as ox
+            load = ox._pool_spec(key)[0]
+            mod = {"codearts": ox.cap, "officeace": ox.oac,
+                   "wbai": ox.wai, "qwenwork": ox.qwk,
+                   "tabbit": ox.tbb, "raccoon": ox.rcn,
+                   "lingxi": ox.lxn}.get(key)
+            accs = load() or {}
+            if not accs:
+                continue
+            resp = _wa.Handler._pool_quota_compute(pid, key, mod, accs)
+            _wa.Handler._PQ_CACHE[pid] = (_t.time(), resp)
+        except Exception:
+            pass
+
+
 def main():
     os.chdir(HERE)
     url = "http://127.0.0.1:%d" % PORT
@@ -167,7 +220,31 @@ def main():
         print("⚠ 没有任何平台适配器加载成功，请检查 platforms/ 目录。")
     print("浏览器打开：%s\n" % url)
     # 凭证保活巡检：临期自动续期（CodeArts/OfficeACE 等长期驻留的关键一拍）
+    # 预热 Token 面板缓存：采集内核冷启动 12–15s，别让用户第一次点进面板才等。
+    try:
+        import token_panel as _tp
+        _tp.ensure_started()
+        print("  · Token 面板：后台预热中（首扫完成后缓存常驻）")
+    except Exception as _te:
+        print("  · Token 面板：⚠ 预热失败（%s）" % str(_te)[:100])
     threading.Thread(target=_keepalive_loop, daemon=True, name="cred-keepalive").start()
+    # CodeArts 短命凭据快速保活（STS 1h，5 分钟粒度）
+    threading.Thread(target=_fast_keepalive_loop, daemon=True, name="cred-keepalive-fast").start()
+    # 千问办公 COSY 签名 sidecar：上游推理网关必须由客户端 wasm 签名，Python 侧
+    # 无法直接调用，故以本地回环小进程承担。启动失败只降级该通道，不影响其它平台。
+    try:
+        import platforms.qwenwork as _qwk
+        _sok, _smsg = _qwk.ensure_sidecar()
+        print("  · 千问办公签名：%s%s" % ("✅ " if _sok else "⚠ ", _smsg))
+    except Exception as _se:
+        print("  · 千问办公签名：⚠ 未启动（%s）" % str(_se)[:100])
+    # 反代面板额度预热（2026-12-21）：各上游每号额度读一次要 1–5s（并发后取最慢一号），
+    # 页面一打开反代面板若缓存为空就得现场等。启动即在后台把 7 个上游额度灌进缓存，
+    # 首次进面板直接命中。失败无害（下次请求现算），不阻塞启动。
+    try:
+        threading.Thread(target=_pool_quota_warm, daemon=True, name="pq-warm").start()
+    except Exception:
+        pass
     try:
         Server(("127.0.0.1", PORT), Handler).serve_forever()
     except KeyboardInterrupt:
@@ -175,6 +252,12 @@ def main():
     except OSError as e:
         print("\n⚠ 端口 %d 绑定失败：%s" % (PORT, e))
         print("  可能是另一进程占用了端口（netstat -ano | findstr :%d 查看 PID）。" % PORT)
+    finally:
+        try:
+            import platforms.qwenwork as _qwk2
+            _qwk2.stop_sidecar()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

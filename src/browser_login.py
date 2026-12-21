@@ -24,7 +24,9 @@ playwright 仅在调用本模块时才 import，未安装不影响看板其余�
 zcode.z.ai / qoder.cn），与桌面端同源，比受控浏览器抓 cookie 更稳。
 """
 import json
+import math
 import os
+import random
 import re
 import time
 
@@ -147,6 +149,18 @@ _BROWSER_CHECKIN_CFG = {
 }
 
 
+_MANUAL_CLAIM_CFG = {
+    "raccoon": {
+        "label": "商汤小浣熊",
+        "url": "https://xiaohuanxiong.com/work/home?lang=zh",
+        "domains": [".xiaohuanxiong.com", "xiaohuanxiong.com"],
+        "locale": "zh-CN",
+        "deadline": 600,
+        "ok_msg": "已打开商汤小浣熊领取页（浏览器窗口保持打开；首页顶部点「领取积分」拖滑块完成即可）",
+    },
+}
+
+
 def _parse_cookie_pairs(cookie_str):
     """'a=b; c=d' → [('a','b'),('c','d')]。纯函数，便于单测。"""
     out = []
@@ -246,6 +260,481 @@ def browser_checkin(platform, cookie, progress=None):
             return False, "浏览器访问签到页超时，未检测到签到成功文案（请手动确认）", None
     except Exception as e:
         return False, "浏览器签到异常：" + str(e)[:160], None
+
+
+def manual_browser_claim(platform, tokens, progress=None, auto_slider=False):
+    """用已保存的登录态（cookie 名→值）打开平台的「手动领取」页面，交给用户自己操作。
+
+    与 browser_checkin（自动点按钮并判定成功）不同：这里**只注入登录态并打开页面**，
+    不代点任何按钮。浏览器窗口保持打开，用户签完关闭即可——由服务端线程持有，
+    不阻塞请求线程。
+
+    auto_slider=True 时为**多等一会儿**：探测到阿里云滑块（#nc_1_n1z / 阿里 2.0
+    把手）自动按拟人轨迹拖到底（见 auto_drag_slider 注释：纯 CDP 鼠标事件，
+    不改风控参数），失败/超时则安静退回手动，不影响用户自己拖。
+
+    tokens: {"xhx_token": "..."} 之类的单 cookie 名→值；或 --同名-- 整串亦可
+    返回 (ok, msg, url_or_None)
+    """
+    cfg = _MANUAL_CLAIM_CFG.get(platform)
+    if not cfg:
+        return False, "该平台暂不支持手动领取页（仅 %s）" % "、".join(_MANUAL_CLAIM_CFG), None
+    url = cfg["url"]
+    tokens = {k: v for k, v in (tokens or {}).items() if k and v}
+    if not tokens:
+        return False, "未配置 %s 登录态，无法打开领取页" % cfg.get("label", platform), None
+    try:
+        from playwright.sync_api import sync_playwright  # noqa
+    except Exception:
+        return False, _install_hint(), None
+
+    cookies = []
+    for k, v in tokens.items():
+        for d in cfg["domains"]:
+            cookies.append({"name": k, "value": str(v), "domain": d, "path": "/"})
+
+    if progress:
+        progress("opening", "已打开浏览器并注入登录态，正在打开领取页…")
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                headless=False,
+                args=["--disable-blink-features=AutomationControlled"])
+            ctx = browser.new_context(locale=cfg.get("locale", "zh-CN"))
+            try:
+                ctx.add_cookies(cookies)
+            except Exception as e:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+                return False, "注入 Cookie 失败：" + str(e)[:120], None
+            page = ctx.new_page()
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=40000)
+            except Exception:
+                pass
+            if progress:
+                progress("ready", "领取页已打开，正在等待「领取积分」入口/滑块…")
+            # auto_slider：等页面加载 →（必要时）点「领取积分」→ 等滑块 → 拟人拖过
+            # 之后照常把窗口留给用户（失败/超时都安静退回手动，不打断用户）。
+            if auto_slider:
+                try:
+                    time.sleep(3.0)          # 等首页 JS 渲染完（顶部「领取积分」入口）
+                    _ok, _stage = auto_claim_slider(page, progress=progress)
+                    if progress:
+                        progress("slider_done", "自动拖滑块结束（%s），窗口保持打开，可手动补操作或关闭"
+                                 % ("成功" if _ok else "未成功"))
+                except Exception as e:
+                    if progress:
+                        progress("slider_err", "自动拖滑块异常（可手动拖）：%s" % str(e)[:100])
+            # 让浏览器窗口保持到用户关闭（最长 10 分钟）；
+            # 用户关掉窗口后循环自然结束。不阻塞 HTTP 请求线程（调用方在后台线程跑）。
+            deadline = time.time() + (cfg.get("deadline") or 600)
+            while time.time() < deadline:
+                alive = True
+                try:
+                    alive = len(browser.contexts) > 0
+                except Exception:
+                    alive = False
+                if not alive:
+                    break
+                time.sleep(2)
+            try:
+                browser.close()
+            except Exception:
+                pass
+        return True, cfg.get("ok_msg", "已打开手动领取页"), url
+    except Exception as e:
+        return False, "打开手动领取页异常：" + str(e)[:160], None
+
+
+# ───────────────────────── 滑块自动拖动（auto_slider）─────────────────────────
+# 根据 GitHub 社区实测（zujuan 阿里云滑块方案、slider-captcha-lab、aliyun-captcha-auto-slide）：
+#   1) 阿里云「请按住滑块，拖动到最右边」**无缺口**，答案就是拖到轨道最右：distance =
+#      track.width - handle.width（标准 300-42=258px，不可写死 300）。
+#   2) 事件必须可信：JS 合成的 MouseEvent isTrusted=false 会被判死，必须走内核
+#      输入管线（Playwright page.mouse.* 底层就是 CDP Input.dispatchMouseEvent）。
+#   3) 页面必须有焦点：给页面 Emulation.setFocusEmulationEnabled(true) 并先空白处
+#      点一下，再在把手附近做 hover 小位移；拖之前"试推 8px"看填充条/把手是否动，
+#      不动就松手重按（最多 3 次）。
+#   4) 轨迹：拟人化——先急后缓再收尾、y 轴小幅抖动、偶发微停顿、末段顶右墙 2~5px
+#      再回正，顺手点一下（防滑）；拖后 0.4~0.8s 再松手。**不等每帧 CDP 回执**
+#      （page.mouse.move 内部已做异步，但同步 API 的 wait 可省则省）。
+#   5) 失败处理：页面回到正常态（滑块消失/出现"验证通过"）即判成功；若滑块还在，
+#      等它复位（~0.8s）后用新轨迹重试，最多 3 次；仍不行则放弃，安静留给用户手动。
+# 已知坑：页面被切走、被遮挡、浏览器窗口最小化 → 内核会静默丢 mousePressed；
+# 本机 WeChat/其它窗口在前台时，窗口强制拉前 + 焦点仿真可缓解，但不能保证 100%。
+def human_track(distance, rng=None):
+    """生成拟人拖动轨迹：[(dx, dy), ...] 增量列表；dx 之和 == distance（浮点）。
+
+    纯函数（rng 可注入便于单测）。形状：
+      - 0~12% 慢起步（约 6 帧）
+      - 12%~55% 加速（峰值速度约在 40% 进度）
+      - 55%~85% 减速
+      - 85%~100% 微调逼近（步长很小），末端有 1~2 帧 ~0.4px 抖动
+      - y 轴：随机小漂移 ±2px + 轻微趋势
+      - 末尾可能有一次很小回拉（2~4px 效果，由调用方在松手前做）
+    """
+    r = rng or random
+    if distance <= 0:
+        return []
+    frames = []
+    n = int(r.uniform(58, 92))                 # 总帧数：60fps 下约 1.0~1.6s
+    # 进度曲线：先慢-加速-减速-微调（分段三次贝塞尔近似）
+    curve = []
+    for i in range(n + 1):
+        t = i / n
+        if t < 0.12:
+            p = (t / 0.12) * 0.08                      # 慢起步
+        elif t < 0.55:
+            u = (t - 0.12) / 0.43
+            p = 0.08 + 0.47 * (u * u * (3 - 2 * u))    # 加速段
+        elif t < 0.85:
+            u = (t - 0.55) / 0.30
+            p = 0.55 + 0.40 * (1 - (1 - u) ** 2)       # 减速段
+        else:
+            u = (t - 0.85) / 0.15
+            p = 0.95 + 0.05 * u                         # 微调逼近
+        curve.append(p)
+    y_off = r.uniform(-1.6, 1.6)
+    y_trend = r.uniform(-1.2, 1.2)
+    prev_x = 0.0
+    for i in range(1, n + 1):
+        target = curve[i] * distance
+        # 单帧位移上限（防一帧跳太远被风控怀疑）；最后微调段允许 0.4px 级
+        dx = target - prev_x
+        if i < n - 4:
+            dx = min(dx, 14.0)
+        dx = max(dx, 0.35) if i <= n - 3 else dx
+        prev_x += dx
+        # y：随机游走（偶尔停顿抖动）
+        y_off += r.uniform(-0.9, 0.9) + y_trend * 0.04
+        y_off = max(-2.6, min(2.6, y_off))
+        frames.append((dx, y_off))
+    # 加 6~12 帧的收尾微调（dx≈0.15~0.4，y 抖 ±0.5）模拟"松手前手指停一拍"
+    for _ in range(r.randint(6, 12)):
+        frames.append((r.uniform(-0.05, 0.35), r.uniform(-0.5, 0.5)))
+    # 误差平摊：保证总位移精确等于 distance
+    s = sum(f[0] for f in frames)
+    if s > 0:
+        k = distance / s
+        frames = [(dx * k, dy) for dx, dy in frames]
+    return frames
+
+
+def _slider_dom_info(frame):
+    """在当前 frame 里找阿里滑块元素并返回几何信息（浏览器内 eval）。找不到返回 None。
+
+    选择器三级兜底（小浣熊未公开 DOM，不能只靠一套选择器）：
+      1) 阿里云 nc 老版： #nc_1_n1z / #nc_1_n1t
+      2) 阿里云 2.0 sliding： #aliyunCaptcha-sliding-slider / -body / -left
+      3) 启发式： class/id 含 slid 且尺寸像把手(24~80px) 的元素；轨道取把手 parentElement
+    """
+    js = """() => {
+      const vis = (e) => { if (!e) return null; const r = e.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return null;
+        const cs = getComputedStyle(e);
+        if (cs.visibility === 'hidden' || cs.display === 'none') return null;
+        return {x:r.x, y:r.y, w:r.width, h:r.height}; };
+      const pick = (sels) => { for (const s of sels) { try { const e = document.querySelector(s); const g = vis(e); if (g) return Object.assign(g, {sel:s}); } catch(_){} } return null; };
+      let handle = pick(['#nc_1_n1z', '#aliyunCaptcha-sliding-slider', '.nc_iconfont.btn_slide',
+                         '[class*="slide-btn"]', '[aria-label*="滑块"]', '[class*="slider-handle"]']);
+      if (!handle) {
+        // 启发式：class/id 含 slid 且宽高都在 24~80px（把手特征，区别于整条轨道）
+        const cands = Array.from(document.querySelectorAll('*')).filter(e => {
+          const k = ((e.className && e.className.baseVal !== undefined) ? e.className.baseVal : (e.className||'')) + ' ' + (e.id||'');
+          if (!/slid/i.test(k)) return false;
+          const g = vis(e); return g && g.w >= 24 && g.w <= 80 && g.h >= 24 && g.h <= 80;
+        });
+        if (cands.length) {
+          const g = vis(cands[cands.length - 1]);   // 深层的通常是把手，外层是轨道
+          if (g) handle = Object.assign(g, {sel:'heuristic'});
+        }
+      }
+      if (!handle) return null;
+      let track = pick(['#nc_1_n1t', '#aliyunCaptcha-sliding-body', '.nc_scale']);
+      if (!track) {
+        // 兜底：用 handle 的父元素当轨道（父元素明显更宽才是轨道）——启发式/未知结构都走这里
+        let hel = null;
+        if (handle && handle.sel === 'heuristic') {
+          const cs = Array.from(document.querySelectorAll('*')).filter(e => {
+            const k = ((e.className && e.className.baseVal !== undefined) ? e.className.baseVal : (e.className||'')) + ' ' + (e.id||'');
+            if (!/slid/i.test(k)) return false;
+            const g = vis(e); return g && g.w >= 24 && g.w <= 80 && g.h >= 24 && g.h <= 80;
+          });
+          if (cs.length) hel = cs[cs.length - 1];
+        }
+        if (!hel) {
+          for (const s of ['#nc_1_n1z', '#aliyunCaptcha-sliding-slider', '.nc_iconfont.btn_slide', '[class*="slide-btn"]', '[aria-label*="滑块"]', '[class*="slider-handle"]']) {
+            try { const e = document.querySelector(s); if (e) { hel = e; break; } } catch(_){}
+          }
+        }
+        if (hel && hel.parentElement) {
+          const g = vis(hel.parentElement);
+          if (g && g.w > handle.w * 1.5) track = Object.assign(g, {sel: 'parent'});
+        }
+      }
+      const fill = pick(['#aliyunCaptcha-sliding-left', '.nc_bg', '[class*="sliding-left"]']);
+      return {handle, track, fill,
+              docW: (document.documentElement || {}).clientWidth || window.innerWidth,
+              docH: (document.documentElement || {}).clientHeight || window.innerHeight,
+              focused: (document.hasFocus ? document.hasFocus() : true)};
+    }"""
+    try:
+        return frame.evaluate(js)
+    except Exception:
+        return None
+
+
+def _find_slider(page):
+    """跨所有 frame 找滑块；返回 (frame, info) 或 (None, None)。"""
+    for fr in page.frames:
+        info = _slider_dom_info(fr)
+        if info:
+            return fr, info
+    return None, None
+
+
+def slider_drag_distance(handle, track):
+    """可拖动距离（纯函数）：轨道右内壁 - 把手宽度 - 把手左边界。
+
+    标准阿里云 nc：轨道 300、把手 42 且左对齐 → 300-42-0 = 258px
+    （GitHub 社区实测：不可把 300 当拖动距离，258 才是可用轨道）。
+    """
+    right = float(track["x"]) + float(track["w"])
+    target_left = right - float(handle["w"])
+    d = target_left - float(handle["x"])
+    return max(0.0, d)
+
+
+def _drag_one(page, frame, info, progress):
+    """在给定 frame 里把滑块从 left 拖到 right（轨道可容纳距离）。返回是否"看起来成功"。"""
+    h = info["handle"]
+    t = info.get("track") or h
+    dist = slider_drag_distance(h, t)
+    if dist <= 4:
+        return False
+    # 记下拖前把手中心（视口坐标）
+    cx = h["x"] + h["w"] / 2.0
+    cy = h["y"] + h["h"] / 2.0
+    if progress:
+        progress("slider", "检测到滑块（轨道 %.0f×%.0f，把手 %.0f，可拖 %.0fpx），开始拟人拖动…"
+                 % (t["w"], t["h"], h["w"], dist))
+    # ① 先做 hover 小位移（真实用户不会瞬间点击，总会先接近）
+    try:
+        page.mouse.move(max(2.0, cx - 40), cy + random.uniform(-8, 8), steps=1)
+        time.sleep(random.uniform(0.05, 0.12))
+        page.mouse.move(cx + random.uniform(-6, 6), cy + random.uniform(-3, 3), steps=random.randint(3, 6))
+        time.sleep(random.uniform(0.08, 0.18))
+    except Exception:
+        pass
+    # ② 按下 + 试推 8px：看把手/填充条有没有动（防焦点丢失或内核丢 mousePressed）
+    page.mouse.move(cx, cy)
+    page.mouse.down()
+    time.sleep(random.uniform(0.05, 0.12))
+    try:
+        page.mouse.move(cx + 8, cy + random.uniform(-1.2, 1.2), steps=random.randint(3, 6))
+        time.sleep(random.uniform(0.04, 0.09))
+    except Exception:
+        pass
+    moved = True
+    try:
+        info2 = _slider_dom_info(frame)
+        if info2:
+            moved = (info2["handle"]["x"] - h["x"]) > 2.0
+    except Exception:
+        moved = True
+    if not moved:
+        # 把手没动 → 松手重按（最多 3 次），先点一下页面空白抢焦点
+        page.mouse.up()
+        time.sleep(random.uniform(0.2, 0.45))
+        try:
+            page.mouse.click(max(10, cx - 120), max(10, cy - 160))
+        except Exception:
+            pass
+        for _try in range(2):
+            page.mouse.move(cx, cy)
+            page.mouse.down()
+            time.sleep(random.uniform(0.06, 0.15))
+            page.mouse.move(cx + 8, cy, steps=4)
+            time.sleep(random.uniform(0.05, 0.1))
+            info2 = _slider_dom_info(frame)
+            if info2 and (info2["handle"]["x"] - h["x"]) > 2.0:
+                moved = True
+                break
+            page.mouse.up()
+            time.sleep(random.uniform(0.25, 0.5))
+        if not moved:
+            if progress:
+                progress("slider_err", "滑块按下后没动（窗口可能被遮挡/失焦），改手动拖")
+            return False
+    # ③ 剩余距离用拟人轨迹（从当前把手位移 8px 之后开始，总位移按 dist-8 算）
+    frames = human_track(max(1.0, dist - 8.0))
+    x_now = cx + 8
+    y_now = cy
+    for dx, dy in frames:
+        x_now += dx
+        y_now = cy + dy
+        try:
+            page.mouse.move(x_now, y_now)
+        except Exception:
+            pass
+        # 每帧 6~16ms（CDP 低频+高频混合）；偶发 30~90ms 停顿模拟犹豫
+        if random.random() < 0.06:
+            time.sleep(random.uniform(0.03, 0.09))
+        else:
+            time.sleep(random.uniform(0.006, 0.016))
+    # ④ 顶右墙 2~5px 再回正（天然在人手"拖过头"范围内），松手前停一拍
+    try:
+        over = random.uniform(2.0, 5.0)
+        page.mouse.move(x_now + over, cy + random.uniform(-1, 1), steps=3)
+        time.sleep(random.uniform(0.05, 0.12))
+        page.mouse.move(x_now, cy + random.uniform(-0.8, 0.8), steps=4)
+        time.sleep(random.uniform(0.25, 0.5))     # 停一拍再松手
+    except Exception:
+        pass
+    page.mouse.up()
+    # ⑤ 等 0.8s 看滑块是否消失（通过）或报错卡片出现（如"验证失败"）
+    time.sleep(0.8)
+    fr2, info2 = _find_slider(page)
+    return info2 is None
+
+
+def _slider_once(page, progress=None, max_try=3):
+    """在页面上探测一次滑块并尝试自动拖过（小浣熊首页点「领取积分」后弹出的阿里滑块）。
+
+    返回 True/False（是否"看起来通过"）。不抛异常；失败时安静返回。
+    """
+    # 给页面焦点仿真（CDP）：避免窗口被其它程序压住时 mousePressed 被内核丢弃
+    try:
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        try:
+            cdp.send("Page.bringToFront")
+        except Exception:
+            pass
+    except Exception:
+        cdp = None
+    for attempt in range(1, max_try + 1):
+        fr, info = _find_slider(page)
+        if not info:
+            # 还没有滑块：可能页面没弹/已经签过/在别处——直接返回 False，不硬等
+            if attempt == 1 and progress:
+                progress("slider_skip", "未检测到滑块（可能已签过或入口未弹出）")
+            return False
+        ok = _drag_one(page, fr, info, progress)
+        if ok:
+            if progress:
+                progress("slider_ok", "滑块已拖过（第 %d 次尝试）" % attempt)
+            return True
+        if progress:
+            progress("slider_retry", "第 %d 次拖滑块未通过，等复位后重试…" % attempt)
+        time.sleep(random.uniform(0.9, 1.5))
+    return False
+
+
+def auto_drag_slider(page, timeout=35.0, poll=0.6, progress=None):
+    """轮询等待滑块出现（最多 timeout 秒），出现即自动拖动；用于「点击领取/签到后」阶段。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        fr, info = _find_slider(page)
+        if info:
+            return _slider_once(page, progress=progress)
+        time.sleep(poll)
+    return False
+
+
+# 领取入口文案（只匹配「短文本的可点击元素」，避免点到长段正文）
+_CLAIM_CLICK_TEXTS = ["领取积分", "今日积分待领取", "立即领取", "去领取", "签到领积分",
+                      "签到", "领取"]
+# 已领取 / 成功文案（首页顶「今日积分已领取」「明天再来」「已签到」等）
+_CLAIMED_TEXTS = ["已领取", "今日已领取", "已签到", "明天再来", "领取成功", "今日已签"]
+# 明确失败文案（滑块失败常见「验证失败，请重试」「网络繁忙」）
+_SLIDER_FAIL_TEXTS = ["验证失败", "请重试", "网络繁忙", "验证码错误", "操作太频繁"]
+
+
+def _page_text(page):
+    """尽量取当前页可见文本（主 frame 优先，失败静默返回空）。"""
+    try:
+        t = page.inner_text("body", timeout=1500)
+        return t or ""
+    except Exception:
+        return ""
+
+
+def _page_has_any(page, subs):
+    t = _page_text(page)
+    return any(s and s in t for s in subs)
+
+
+def _click_claim_entry(page, texts, progress=None):
+    """在当前页（含 iframe）按文案找「领取入口」并点击。只用短文本元素，防误点。返回是否点到。"""
+    for t in (texts or []):
+        for fr in page.frames:
+            try:
+                loc = fr.get_by_text(t, exact=False)
+                n = loc.count()
+            except Exception:
+                continue
+            for i in range(min(n, 6)):
+                el = loc.nth(i)
+                try:
+                    if not el.is_visible():
+                        continue
+                    txt = (el.inner_text(timeout=600) or "").strip()
+                    if len(txt) > 24:
+                        continue            # 长段落不是按钮
+                    el.click(timeout=3500)
+                    if progress:
+                        progress("claim_click", "已点击「%s」入口，等待滑块弹出…" % t)
+                    return True
+                except Exception:
+                    continue
+    return False
+
+
+def auto_claim_slider(page, progress=None, click_texts=None, wait_slider=12.0, max_clicks=3):
+    """小浣熊「一键签到」完整链路：探测滑块 → 没有就点「领取积分」→ 等滑块 → 拟人拖过。
+
+    返回 (ok:bool, stage:str)：
+      stage ∈ {slider, already, no_slider, slider_fail}
+    """
+    click_texts = click_texts if click_texts is not None else _CLAIM_CLICK_TEXTS
+    # 0) 可能已经弹着滑块（用户之前点了）
+    fr, info = _find_slider(page)
+    if info:
+        ok = _slider_once(page, progress=progress)
+        return ok, ("slider" if ok else "slider_fail")
+    # 0b) 页面已经是「已领取/已签到」→ 不折腾
+    if _page_has_any(page, _CLAIMED_TEXTS):
+        if progress:
+            progress("already", "页面显示今日已领取，无需再拖滑块")
+        return True, "already"
+    for attempt in range(1, max_clicks + 1):
+        # 若滑块其实已经弹着（上一轮点完才出现），直接拖，不再重复点入口
+        fr, info = _find_slider(page)
+        if info:
+            ok = _slider_once(page, progress=progress)
+            return ok, ("slider" if ok else "slider_fail")
+        clicked = _click_claim_entry(page, click_texts, progress)
+        if not clicked and progress:
+            progress("claim_click_miss", "未找到可点击的领取入口（第 %d 次）" % attempt)
+        # 等滑块出现
+        deadline = time.time() + wait_slider
+        while time.time() < deadline:
+            fr, info = _find_slider(page)
+            if info:
+                ok = _slider_once(page, progress=progress)
+                return ok, ("slider" if ok else "slider_fail")
+            if _page_has_any(page, _CLAIMED_TEXTS):
+                if progress:
+                    progress("already", "点击后页面显示已领取（无需拖滑块）")
+                return True, "already"
+            time.sleep(0.5)
+    if progress:
+        progress("no_slider", "未检测到滑块，可能已签过或入口未弹出（窗口留给手动操作）")
+    return False, "no_slider"
 
 
 def _safe_html(page):

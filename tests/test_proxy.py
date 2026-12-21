@@ -455,21 +455,21 @@ class TestWbaiModelLimit(unittest.TestCase):
 
         def fake_stream(ent, body, name=None):
             calls.append(body["model"])
-            if body["model"] == "deepseek-v4.1-flash":
+            if body["model"] == "hy4flash-free":
                 return iter([limit])
             return iter([good])
 
         with mock.patch.object(ox.wai, "load_accounts", return_value=accs), \
              mock.patch.object(ox.wai, "gw_models", return_value=[
-                 {"id": "deepseek-v4.1-flash"}, {"id": "hy3"}, {"id": "default-model"}]), \
+                 {"id": "hy4flash-free"}, {"id": "hy4flash"}, {"id": "default-model"}]), \
              mock.patch.object(ox.wai, "chat_stream", side_effect=fake_stream), \
              mock.patch("server.log"):
             name, lines = ox._open_wbai({"model": "wb:auto", "messages": []})
         self.assertEqual(name, "A")
-        self.assertEqual(calls, ["deepseek-v4.1-flash", "hy3"])   # 链上第二个模型顶上
+        self.assertEqual(calls, ["hy4flash-free", "hy4flash"])   # 链上第二个模型顶上
         self.assertEqual(list(lines), [good])
         self.assertNotIn("A", ox._POOL_COOL.get("wbai", {}))      # 整号未被拉黑
-        self.assertTrue(ox._wbai_ml_hit("A", "deepseek-v4.1-flash"))
+        self.assertTrue(ox._wbai_ml_hit("A", "hy4flash-free"))
 
     def test_busy_14003_uses_short_cooldown(self):
         # 14003 是瞬时「模型繁忙」：不能按 6004 的 5 小时窗口拉黑整条链
@@ -492,21 +492,21 @@ class TestWbaiModelLimit(unittest.TestCase):
 
         def fake_stream(ent, body, name=None):
             calls.append(body["model"])
-            if body["model"] == "deepseek-v4.1-flash":
+            if body["model"] == "hy4flash-free":
                 raise ox.wai.UpstreamErr(429, quota)
             return iter([good])
 
         with mock.patch.object(ox.wai, "load_accounts", return_value=accs), \
              mock.patch.object(ox.wai, "gw_models", return_value=[
-                 {"id": "deepseek-v4.1-flash"}, {"id": "hy3"}, {"id": "default-model"}]), \
+                 {"id": "hy4flash-free"}, {"id": "hy4flash"}, {"id": "default-model"}]), \
              mock.patch.object(ox.wai, "chat_stream", side_effect=fake_stream), \
              mock.patch("server.log"):
             name, lines = ox._open_wbai({"model": "wb:auto", "messages": []})
         self.assertEqual(name, "A")
-        self.assertEqual(calls, ["deepseek-v4.1-flash", "hy3"])
+        self.assertEqual(calls, ["hy4flash-free", "hy4flash"])
         self.assertEqual(list(lines), [good])
         self.assertNotIn("A", ox._POOL_COOL.get("wbai", {}))
-        self.assertTrue(ox._wbai_ml_hit("A", "deepseek-v4.1-flash"))
+        self.assertTrue(ox._wbai_ml_hit("A", "hy4flash-free"))
 
     def test_wbai_model_limits_snapshot(self):
         ox._WBAI_ML_COOL[("A", "hy3")] = ox.time.time() + 600
@@ -570,14 +570,18 @@ class TestWbaiFreeChain(unittest.TestCase):
         ox._WBAI_ML_COOL.clear()
         ox._POOL_COOL.clear()
 
-    def test_auto_chain_is_the_four_free_rows(self):
-        # 四个免费行都在链上；hy4-preview-f 排最后：它限免 10-10 已结束，
-        # 目录仍标 x0.00 但上游按积分门要账（两号实测 14018），垫底才不拖慢前三条。
+    def test_auto_chain_is_current_low_cost_rows(self):
+        # 2026-11-18：旧四个免费行限免到期下线，换成实测低价行（按倍率升序）。
         self.assertEqual(ox.WBAI_AUTO_CHAIN,
-                         ["deepseek-v4.1-flash", "hy3", "step-5-preview", "hy4-preview-f"])
-        self.assertNotIn("hy4-preview", ox.WBAI_AUTO_CHAIN)   # x0.29 付费行
-        # hy4-preview-f 没有付费变体：不该给它配同名退路（配了只会在积分见底上多撞 14018）
-        self.assertNotIn("hy4-preview-f", ox.WBAI_PAID_ALIAS)
+                         ["hy4flash-free", "hy4flash", "gpt-6-luna",
+                          "glm-5.3-flash", "minimax-m3.1-flash"])
+        self.assertNotIn("hy4-preview", ox.WBAI_AUTO_CHAIN)
+        # 四个旧行已全部下线，不该留在链里
+        for old in ("deepseek-v4.1-flash", "hy3", "step-5-preview", "hy4-preview-f"):
+            self.assertNotIn(old, ox.WBAI_AUTO_CHAIN)
+        # 新链各行无明确付费变体，不臆造同名退路
+        for m in ox.WBAI_AUTO_CHAIN:
+            self.assertNotIn(m, ox.WBAI_PAID_ALIAS)
 
     def test_chain_lists_four_rows_without_catalog(self):
         with mock.patch.object(ox.wai, "gw_models", side_effect=RuntimeError("no net")):
@@ -726,7 +730,7 @@ class TestOfficeaceNoCredentialBorrow(unittest.TestCase):
 
 
 class TestWbaiFreeModelRows(unittest.TestCase):
-    """面板「免费模型」要铺四个免费行（含限免已结束的 hy4-preview-f），且用量按号取。"""
+    """面板「免费模型」按 WBAI_FREE_ORDER 铺当前低价行（2026-11-18 换代），且用量按号取。"""
 
     def _fm(self, promos, usage_map):
         # promo_state 出来的 until 是 epoch 秒（read_account 里要 localtime 格式化）
@@ -740,18 +744,19 @@ class TestWbaiFreeModelRows(unittest.TestCase):
             S.return_value.post.return_value = resp
             return ox.wai.read_account("A", {"token": "t", "user_id": "u"})["free_models"]
 
-    def test_four_rows_even_after_promo_ends(self):
+    def test_free_rows_order_and_per_account_usage(self):
         e = time.time() + 30 * 3600
-        promos = [{"model": "hy3", "days_left": 11, "until": e},
-                  {"model": "deepseek-v4.1-flash", "days_left": 11, "until": e},
-                  {"model": "step-5-preview", "days_left": 5, "until": e}]
-        fm = self._fm(promos, {"hy3": {"calls": 4}})
+        # promo 里的模型都在 WBAI_FREE_ORDER 内 → 不额外增行，只补 days_left/until；
+        # 用一个链外模型验证「仅名单内 promo 不增行」的边界。
+        promos = [{"model": "hy4flash-free", "days_left": 11, "until": e},
+                  {"model": "glm-5.3-flash", "days_left": 11, "until": e}]
+        fm = self._fm(promos, {"hy4flash-free": {"calls": 4}})
         self.assertEqual([r["model"] for r in fm],
                          list(ox.wai.WBAI_FREE_ORDER))
-        self.assertEqual(len(fm), 4)
-        self.assertEqual(fm[1]["calls"], 4)          # 按本号自记账，不是全池合计
-        self.assertEqual(fm[0]["calls"], 0)
-        self.assertNotIn("hy4-preview-f", [p["model"] for p in promos])   # 限免确实已结束
+        self.assertEqual(len(fm), len(ox.wai.WBAI_FREE_ORDER))
+        self.assertEqual(fm[0]["calls"], 4)          # 按本号自记账，不是全池合计
+        self.assertEqual(fm[1]["calls"], 0)
+        self.assertEqual(fm[0]["days_left"], 11)     # promo 只补天数，不新增行
 
     def test_promo_only_model_still_listed(self):
         # 目录取不到（离线）也不能把有限免的模型整行抹掉
@@ -828,8 +833,10 @@ class TestWbaiCatalogPerAccount(unittest.TestCase):
             ids = {m["id"] for m in ox.wai.gw_models_all()}
         self.assertEqual(ids, {"hy3", "hy4-preview-f", "step-5-preview"})
 
-    def test_free_order_has_four_rows(self):
-        self.assertEqual(len(set(ox.wai.WBAI_FREE_ORDER)), 4)
+    def test_free_order_has_five_rows(self):
+        # 2026-11-18 换代：当前低价行 5 个，且与反代 auto 链同序
+        self.assertEqual(len(set(ox.wai.WBAI_FREE_ORDER)), 5)
+        self.assertEqual(ox.wai.WBAI_FREE_ORDER, ox.WBAI_AUTO_CHAIN)
 
 
 class TestWbaiLimitVisibility(unittest.TestCase):

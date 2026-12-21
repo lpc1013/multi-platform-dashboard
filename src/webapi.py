@@ -34,13 +34,14 @@ from cred_store import (
     cred_store_remove as _cred_store_remove,
 )
 from tasks import (
-    collect_state, run_tasks, start_job, JOBS, BLOGINS,
+    collect_state, run_tasks, start_job, JOBS, BLOGINS, CLAIM_JOBS,
     _invalidate_state, _has_playwright, _new_blogin, _run_blogin,
+    _new_claim_job, _run_claim_job, _claim_progress,
 )
 from account_service import (
     _wb_store_append, _oauth_save, _dumate_web_save, _lingxi_web_save,
     _trae_oauth_save, _codearts_oauth_save, _officeace_login_save,
-    ensure_identity,
+    _qwenwork_oauth_save, ensure_identity,
 )
 from platforms._util import exp_epoch as _exp_epoch
 
@@ -65,6 +66,7 @@ try:
     from oauth_lingxi import start_lingxi_sms_job as _oauth_start_lingxi
     from oauth_trae import start_trae_sms_job as _oauth_start_trae
     from oauth_codearts import start_codearts_sms_job as _oauth_start_codearts
+    from oauth_qwenwork import start_qwenwork_sms_job as _oauth_start_qwenwork
     from oauth_officeace import (
         start_officeace_sms_job as _oauth_start_officeace,
         _officeace_autostart, _officeace_probe, _officeace_exe_path,
@@ -180,6 +182,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as e:
             self._send(500, {"error": errors.sanitize_client_message(500, str(e))})
 
+    # ── 静态前端资源：Token 工作台原生模块（Shadow DOM 挂载用）──
+    # 由 docs/build_token_panel.py 从 assets/template.html 编译产出；此处只读固定文件，防路径穿越。
+    def _r_assets_token_panel(self):
+        fp = os.path.join(HERE, "assets", "token_panel.js")
+        try:
+            self._send(200, open(fp, "rb").read(), "application/javascript; charset=utf-8")
+        except Exception as e:
+            self._send(404, {"error": errors.sanitize_client_message(404, str(e))})
+
     # ── Token 消耗面板（复用 wb-usage-tracker 的 Node 采集内核 + 官方渲染模板）──
     def _r_tokens(self):
         try:
@@ -246,20 +257,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(500, {"error": errors.sanitize_client_message(500, str(e))})
 
     def _r_v1_models(self):
-        # OpenAI 兼容：CodeArts 模型目录（内置 + 网关）+ OfficeACE + WB国际版 + DS-Flash 池
-        # import 在 try 外：若放 try 内，import 失败时 except ox.UpstreamError
-        # 会因 ox 未定义抛 NameError，把真实错误搅成 500 迷雾
+        # OpenAI 兼容模型目录。2026-12-01 起统一「两位大写平台前缀」命名：
+        #   CA-<model> CodeArts / OA-<model> 果办 / WB-<model> WB国际 /
+        #   QW-<model> 千问办公；ds-flash 仍是跨平台聚合池。
+        # Tabbit 2026-12-01 起不接入反代池（用户定案），目录里不再出现 TB- 前缀。
+        # 旧裸名（deepseek-v4.1-flash、wb:glm-5.2）后端继续接受，但目录不再并列，
+        # 免得客户端面对两套名字不知道哪个该用。
         import openai_proxy as ox
         if not ox.gate(self):
             return
-        data = []
+        data, seen = [], set()
+
+        def _add(prov, model, owner=None, legacy=None):
+            gid = ox.global_name(prov, model)
+            if not gid or gid in seen:
+                return
+            seen.add(gid)
+            row = {"id": gid, "object": "model",
+                   "owned_by": owner or prov, "provider": prov,
+                   "upstream_model": model}
+            if legacy:
+                row["aliases"] = legacy
+            data.append(row)
+
         try:
             _, ent = ox._load_ent()
             builtin, benefit = ox.catalog(ent)
             ids = list(dict.fromkeys((builtin or []) + sorted(benefit)))
-            data += [{"id": i, "object": "model",
-                      "owned_by": "codearts-benefit" if i in benefit else "codearts"}
-                     for i in ids]
+            for i in ids:
+                _add("codearts", i, "codearts-benefit" if i in benefit else "codearts")
         except ox.UpstreamError:
             pass          # CodeArts 不可用不阻塞其余模型列出
         except Exception as e:
@@ -267,30 +293,49 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         try:
             ox._oa_ent()
-            have = {d["id"] for d in data}   # 交集名已在 CodeArts 段：去重（路由固定走 CodeArts）
-            data += [{"id": m, "object": "model", "owned_by": "officeace"}
-                     for m in sorted(ox.oa_model_ids()) if m not in have]
+            for m in sorted(ox.oa_model_ids()):
+                _add("officeace", m)
         except Exception:
             pass    # OfficeACE 不可用不阻塞其余模型列出
         try:
-            # WorkBuddy 国际版：wb: 前缀命名空间（与 CodeArts/OfficeACE 交集名隔离）
             # 全集按池内所有号取并集：单个号的目录看不见别的号才有的行
-            # （lpc1013 没有 hy4-preview-f ⇒ 四个免费接口会少一个）
-            wmodels = ox.wai.gw_models_all()
-            rows = ["wb:" + m["id"] for m in wmodels if m.get("id")]
-            # auto 是反代侧的合成入口（在池里挑当下没被限的那一号那一模型）：目录里
-            # 没有它，但 default_model 就是它——不列出来，客户端照 /v1/models 选就选不到
-            data += [{"id": "wb:auto", "object": "model", "owned_by": "workbuddy-intl"}] \
-                if "wb:auto" not in rows else []
-            data += [{"id": r, "object": "model", "owned_by": "workbuddy-intl"} for r in rows]
+            for m in ox.wai.gw_models_all():
+                if m.get("id"):
+                    _add("wbai", m["id"], "workbuddy-intl")
+            # auto 是反代侧的合成入口（在池里挑当下没被限的那一号那一模型）：
+            # 上游目录里没有它，但默认模型就是它——不列出来客户端照目录选就选不到。
+            _add("wbai", "auto", "workbuddy-intl")
         except Exception:
             pass    # 国际版不可用不阻塞其余模型列出
         try:
-            # DS-Flash 统一池：把多平台 DeepSeek-V4.1-Flash 聚合成一个接口（负载均衡 + 故障转移）
-            data += [{"id": "ds-flash", "object": "model",
-                      "owned_by": "dsflash-pool", "aliases": ["ds4.1-flash"]}]
+            if ox.qwk.load_accounts():
+                for m in getattr(ox.qwk, "TIER_MODELS", ()) or ():
+                    _add("qwenwork", m)
         except Exception:
             pass
+        try:
+            # 商汤小浣熊：按首个账号的 model_catalog 列（目录名带快照日期后缀，
+            # 运行时解析而非硬编码）。无账号时不列，避免客户端选到必然失败的档位。
+            _rcs = ox.rcn.load_accounts() or {}
+            if _rcs:
+                _rfirst = next(iter(_rcs.values()))
+                for _m in ox.rcn._fetch_catalog(_rfirst)[0]:
+                    _add("raccoon", _m["id"])
+        except Exception:
+            pass    # 小浣熊不可用不阻塞其余模型列出
+        try:
+            # WPS 灵犀（2026-12-21）：按首个账号取真实模型目录（key 即上游名）。
+            _lxs = ox.lxn.load_accounts() or {}
+            if _lxs:
+                _lfirst = next(iter(_lxs.items()))
+                for _m in ox.lxn.model_ids(_lfirst[1], _lfirst[0]):
+                    _add("lingxi", _m)
+        except Exception:
+            pass    # 灵犀不可用不阻塞其余模型列出
+        # 跨平台聚合入口（不属于任何单一上游）
+        data.append({"id": "ds-flash", "object": "model", "owned_by": "dsflash-pool",
+                     "provider": "dsflash", "upstream_model": "ds-flash",
+                     "aliases": ["ds4.1-flash", "ds4.1flash", "deepseek-v4.1-flash"]})
         self._send(200, {"object": "list", "data": data})
 
     def _r_api_proxy_usage(self):
@@ -313,7 +358,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                "api_key": ox.PROXY_API_KEY,
                "auth_required": bool(ox.PROXY_API_KEY),
                "rate_limit": {"per_min": int(ox.RATE_PER_MIN), "burst": int(ox.BURST)},
-               "default_model": "deepseek-v4.1-flash"}
+               "default_model": "ds-flash"}
 
         # 上游一：CodeArts（2026-10-22 起积分制；免费 token 福利已撤）
         ca = {"id": "codearts", "label": "CodeArts（华为云 · 积分制）",
@@ -357,19 +402,73 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as e:
             oa["error"] = getattr(e, "message", None) or str(e)[:160]
 
-        # 上游三：WorkBuddy 国际版（workbuddy.ai，wb: 前缀路由）
-        wb = {"id": "workbuddy_intl", "label": "WorkBuddy 国际版（wb: 前缀）",
-              "default_model": "wb:auto", "models": [], "account": None, "error": ""}
+        # 上游三：WorkBuddy 国际版（workbuddy.ai，WB- 前缀路由）
+        wb = {"id": "workbuddy_intl", "label": "WorkBuddy 国际版",
+              "default_model": "auto", "models": [], "account": None, "error": ""}
         try:
             wname, went = ox._wbai_ent()
             wb["account"] = wname
             wms = ox.wai.gw_models_all()      # 并集：四个免费行一个都不能少
-            # 下拉展示 wb: 前缀名（客户端用前缀选上游）；附 credit 倍率供前端标注
-            wb["models"] = ["wb:" + m["id"] for m in wms if m.get("id")]
-            wb["credit"] = {("wb:" + m["id"]): m.get("credit") or ""
-                            for m in wms if m.get("id")}
+            # 这里先存上游真实名，函数末尾统一加平台前缀（避免拼出 WB-wb:xxx）
+            # auto 是反代合成入口（池内自动挑号挑模型），排首位＝默认走它
+            wb["models"] = ["auto"] + [m["id"] for m in wms if m.get("id")]
+            wb["credit"] = {m["id"]: m.get("credit") or "" for m in wms if m.get("id")}
         except Exception as e:
             wb["error"] = getattr(e, "message", None) or str(e)[:160]
+
+        # 上游四：千问办公（QwenWorkCN · 办公积分制 · COSY 签名侧车）
+        # 2026-12-01 补：此前 providers 只有前三段硬编码，导致账号池里明明有两个号、
+        # 反代面板却完全不显示本上游（前端只遍历 providers 建卡片）。
+        qw = {"id": "qwenwork", "label": "千问办公（QwenWorkCN · 积分制）",
+              "default_model": getattr(ox.qwk, "DEFAULT_MODEL", "deepseek-flash"),
+              "models": list(getattr(ox.qwk, "TIER_MODELS", ())),
+              "account": None, "error": ""}
+        try:
+            qaccs = ox.qwk.load_accounts() or {}
+            if isinstance(qaccs, dict) and qaccs:
+                qw["account"] = next(iter(qaccs))
+            else:
+                qw["models"] = []      # 无号时不把模型列出来，避免选到必然失败的档位
+        except Exception as e:
+            qw["error"] = getattr(e, "message", None) or str(e)[:160]
+
+        # Tabbit 2026-12-01 起不接入反代池（用户定案）：不再作为 providers 之一出现，
+        # 因此反代面板不生成它的上游卡片/模型目录，左栏也不会列它。
+        # 账号登录、额度、签到仍走「平台看板 → Tabbit」（/api/pool_quota 保留 tabbit）。
+
+        # 上游五：商汤小浣熊（xiaohuanxiong.com · SenseNova 积分制）
+        # 2026-12-19 接入：手机号+密码登录换网页会话 JWT，model_catalog 拉模型目录。
+        rx = {"id": "raccoon", "label": "商汤小浣熊（SenseNova · 积分制）",
+              "default_model": "sn-sensenova-6-8-flash", "models": [],
+              "account": None, "error": ""}
+        try:
+            raccs = ox.rcn.load_accounts() or {}
+            if isinstance(raccs, dict) and raccs:
+                _rn = next(iter(raccs))
+                rx["account"] = _rn
+                rx["models"] = [m["id"] for m in ox.rcn.list_models(raccs[_rn])]
+            else:
+                rx["models"] = []      # 无号时不列模型，避免选到必然失败的档位
+        except Exception as e:
+            rx["error"] = getattr(e, "message", None) or str(e)[:160]
+
+        # 上游六：WPS 灵犀（lingxi.wps.cn · 智点制 · agent-runtime 三步握手）
+        # 2026-12-21 接入：wps_sid Cookie，模型目录 /sessions/plans，DS 行名带快照日期。
+        lx = {"id": "lingxi", "label": "WPS 灵犀（智点制 · agent-runtime）",
+              "default_model": "deepseek-v4.1-flash-1214", "models": [],
+              "account": None, "error": ""}
+        try:
+            laccs = ox.lxn.load_accounts() or {}
+            if isinstance(laccs, dict) and laccs:
+                _ln = next(iter(laccs))
+                lx["account"] = _ln
+                lx["default_model"] = ox.lxn.pick_default_model(laccs[_ln], _ln)
+                lx["models"] = ox.lxn.model_ids(laccs[_ln], _ln)
+                lx["credits"] = ox.lxn.read_account(_ln, laccs[_ln]).get("credits")
+            else:
+                lx["models"] = []      # 无号时不列模型
+        except Exception as e:
+            lx["error"] = getattr(e, "message", None) or str(e)[:160]
 
         out["benefit_models"] = ca["benefit"]     # 旧字段保留（向后兼容）
         out["builtin_models"] = ca["builtin"]
@@ -379,14 +478,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         # 统一账号池概况：每个上游的账号数/冷却中（2026-10-19 池化后前端要能看见）
         _POOL_ID = {"workbuddy_intl": "wbai"}     # providers id → 池键
-        for p in (ca, oa, wb):
+        for p in (ca, oa, qw, wb, rx, lx):
             try:
                 st = ox._pool_status(_POOL_ID.get(p["id"], p["id"]))
-                p["pool"] = {"n": st["n"], "names": st["names"], "cool": st["cool"]}
+                p["pool"] = {"n": st["n"], "names": st["names"], "cool": st["cool"],
+                             "disabled": st.get("disabled") or []}
             except Exception:
-                p["pool"] = {"n": 0, "cool": {}}
+                p["pool"] = {"n": 0, "names": [], "cool": {}, "disabled": []}
         # wb 补充：每账号额度健康度（0=还有免费包 1=仅积分 2=无）+ auto 链顺序
-        wb["auto_chain"] = ["wb:" + m for m in ox.WBAI_AUTO_CHAIN] + ["wb:default-model"]
+        wb["auto_chain"] = [ox.global_name("wbai", m) for m in ox.WBAI_AUTO_CHAIN] + \
+            [ox.global_name("wbai", "default-model")]
         try:
             wb["quota"] = {}
             for n, e in ox.wai.load_accounts().items():
@@ -395,7 +496,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception:
             pass
 
-        out["providers"] = [ca, oa, wb]
+        # 全局命名收口（2026-12-01）：所有上游的模型统一成 `<2字大写前缀>-<上游真名>`，
+        # 面板目录、/v1/models、客户端调用名三处一致；上游真名留在 models_upstream
+        # 供详情页展示与排障，转发前由 openai_proxy.split_global() 剥回真名。
+        for p in (ca, oa, qw, wb, rx, lx):
+            _pk = "wbai" if p["id"] == "workbuddy_intl" else p["id"]
+            p["prefix"] = ox.MODEL_PREFIX.get(_pk, "")
+            # 能力位：目前所有在池上游都支持 tools；字段保留给未来「仅聊天」通道，
+            # 前端据此标「仅聊天」并解释 agent 里为何不通（2026-12-01 Tabbit 案例，
+            # 该上游已移出反代，此位暂无人置 false）。
+            p["tools"] = True
+            p["models_upstream"] = list(p.get("models") or [])
+            p["models"] = [ox.global_name(_pk, m) for m in p["models_upstream"]]
+            if p.get("credit"):
+                p["credit"] = {ox.global_name(_pk, k): v for k, v in p["credit"].items()}
+            # 默认模型也跟着改名，否则前端下拉选不中；改名后不在目录里就退第一个
+            _dm = p.get("default_model") or ""
+            if _dm:
+                p["default_model"] = ox.global_name(_pk, ox.bare_model(_dm))
+            if p["models"] and p["default_model"] not in p["models"]:
+                p["default_model"] = p["models"][0]
+
+        out["providers"] = [ca, oa, qw, wb, rx, lx]
         # DS-Flash 统一池概况（多平台 DS4.1-Flash 聚合：通道/在途/冷却/策略）
         try:
             out["dsflash"] = ox.dsflash_status()
@@ -406,6 +528,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # 每上游每账号额度：60s 模块级缓存（read_account 会打上游，防前端狂点狂打）
     _PQ_CACHE = {}
     _PQ_TTL = 60
+    _PQ_TTL_SOFT = 600      # 过期后仍可先回旧值（stale-while-revalidate），后台再刷新
 
     def _r_api_pool_quota(self):
         """每上游每账号额度详情（百分比 + 包明细）。前端展开/刷新时按上游拉取，
@@ -418,7 +541,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # provider 会**兜底返回 wbai 账号**，而下面 `mod` 映射取不到就是 None →
         # 每个号都返回 `ok:false, "无额度查询能力"` 且 HTTP 200，调用方拿到的是
         # 「有账号但全都查不了额度」的误导性结果，而不是「provider 名写错了」。
-        _VALID_POOL = ("codearts", "officeace", "wbai")
+        _VALID_POOL = ("codearts", "officeace", "wbai", "qwenwork", "tabbit",
+                       "raccoon", "lingxi")
         if key not in _VALID_POOL:
             self._send(400, {"provider": pid, "accounts": [], "error":
                              "未知上游 provider=%r（可选：%s；国际版别名 workbuddy_intl）"
@@ -429,18 +553,79 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not force and c and now - c[0] < Handler._PQ_TTL:
             self._send(200, c[1])
             return
+        # 2026-12-21：缓存过期但仍在「软窗口」内 → 先回旧值，后台线程重读
+        # （stale-while-revalidate）。旧实现一过期就同步等全部号读上游，前端每次
+        # 进面板都卡 4–5 秒。现在首屏秒开，新值后台补上。
+        if not force and c and now - c[0] < Handler._PQ_TTL_SOFT:
+            self._send(200, c[1])
+            Handler._pool_quota_bg(pid, key)
+            return
         try:
             import openai_proxy as ox
             load = ox._pool_spec(key)[0]
             mod = {"codearts": ox.cap, "officeace": ox.oac,
-                   "wbai": ox.wai}.get(key)
+                   "wbai": ox.wai, "qwenwork": ox.qwk,
+                   "tabbit": ox.tbb, "raccoon": ox.rcn,
+                   "lingxi": ox.lxn}.get(key)
             accs = load() or {}
         except Exception as e:
             self._send(200, {"provider": pid, "accounts": [],
                              "error": str(e)[:120]})
             return
+        resp = Handler._pool_quota_compute(pid, key, mod, accs)
+        Handler._PQ_CACHE[pid] = (now, resp)
+        self._send(200, resp)
+
+    @staticmethod
+    def _pool_quota_bg(pid, key):
+        """后台重读某上游额度并写缓存（stale-while-revalidate 的 revalidate 半边）。"""
+        def _go():
+            try:
+                import openai_proxy as ox
+                load = ox._pool_spec(key)[0]
+                mod = {"codearts": ox.cap, "officeace": ox.oac,
+                       "wbai": ox.wai, "qwenwork": ox.qwk,
+                       "tabbit": ox.tbb, "raccoon": ox.rcn,
+                       "lingxi": ox.lxn}.get(key)
+                accs = load() or {}
+                resp = Handler._pool_quota_compute(pid, key, mod, accs)
+                Handler._PQ_CACHE[pid] = (time.time(), resp)
+            except Exception:
+                pass
+        try:
+            threading.Thread(target=_go, daemon=True, name="pq-bg").start()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _pool_quota_compute(pid, key, mod, accs):
+        """计算某上游每账号额度行（并发读上游）。返回 {"provider","accounts"}。"""
         out = []
-        for name, ent in accs.items():
+        items = list(accs.items())
+        # 2026-12-21：旧实现 for 串行逐号 read_account —— codearts 3 号串行 7.9s、
+        # qwenwork 3 号串行 11.5s（每号要打 2 个上游接口），反代面板「读取慢」就出在这。
+        # 改成按账号并发：墙钟时间从「N 号之和」降到「最慢一号」。纯网络等待，线程零成本。
+        import concurrent.futures as _cf
+        _raw = {}
+        if items and mod is not None:
+            def _rd(kv):
+                nm, ent = kv
+                try:
+                    if not isinstance(ent, dict):
+                        raise RuntimeError("无额度查询能力")
+                    return nm, mod.read_account(nm, ent) or {}, None
+                except Exception as e:
+                    return nm, None, e
+            try:
+                _ex2 = _cf.ThreadPoolExecutor(max_workers=min(8, len(items)))
+                try:
+                    for nm, r, err in _ex2.map(_rd, items):
+                        _raw[nm] = (r, err)
+                finally:
+                    _ex2.shutdown(wait=False)
+            except Exception:
+                _raw = {}
+        for name, ent in items:
             row = {"name": name, "ok": False, "error": None, "pct": None,
                    "remain": None, "total": None, "packages": [],
                    "daily_free": None, "long_term": None, "free_models": [],
@@ -448,7 +633,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 if mod is None or not isinstance(ent, dict):
                     raise RuntimeError("无额度查询能力")
-                r = mod.read_account(name, ent) or {}
+                _r, _err = _raw.get(name, (None, None))
+                if _err is not None:
+                    raise _err
+                r = _r or {}
                 row["ok"] = bool(r.get("ok"))
                 row["error"] = r.get("error")
                 row["signed_today"] = bool(r.get("signed_today"))
@@ -457,13 +645,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 row["extra"] = {k: _ex.get(k) for k in
                                 ("token_expire", "token_remain_days", "plan",
                                  "streak_days", "total_signed_days",
-                                 "credits_error")
+                                 "credits_error",
+                                 # 2026-12-21 分母口径：ledger=历史发放累加 /
+                                 # fallback=上游无历史接口、分母退化为余额
+                                 "total_src", "granted",
+                                 # 千问办公逐笔钱包到期（DS 池「先到期先用」排序用）
+                                 "wallet_batches")
                                 if _ex.get(k) is not None}
+                # 统一身份字段（与 tasks._decorate_identity 同口径）
+                row["nickname"] = str(_ex.get("nickname") or (ent or {}).get("nickname") or "")[:40]
+                row["phone"] = str(_ex.get("phone") or (ent or {}).get("phone") or "")[:20]
+                # 2026-12-21：订阅状态透传给反代面板（OfficeACE 未订购套餐的号要在卡片上
+                # 如实标「未订购」，而不是拿「冷却」或「可用」误导）；DS 池排序也用它。
+                for _k in ("subscribe_status", "not_subscribed"):
+                    if _ex.get(_k) is not None:
+                        row["extra"][_k] = _ex.get(_k)
                 cr = r.get("credits") or {}
                 tot = float(cr.get("total") or 0)
                 rem = float(cr.get("remain") or 0)
                 row["total"], row["remain"] = tot, rem
-                row["pct"] = round(rem * 100.0 / tot) if tot > 0 else None
+                # 分母口径：total_src=fallback 表示「上游只给余额、拿不到历史累计获得」，
+                # 此时 rem/total 恒为 1 ⇒ 不能当真实占比。pct 置 None，前端显示「—」
+                # 而不是假的 100%（2026-12-21 用户实测：额度始终 100%，弄不干净）。
+                _src = str(cr.get("total_src") or _ex.get("total_src") or "")
+                row["total_src"] = _src or None
+                row["pct"] = (round(rem * 100.0 / tot)
+                              if (tot > 0 and _src != "fallback") else None)
                 row["packages"] = r.get("packages") or []
                 # 2026-10-20 拆分口径：OfficeAce 每日签到积分 vs 长期积分；
                 # wbai 每号免费模型（限免目录 + 自记账用量）。
@@ -487,10 +694,47 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         pass
             except Exception as e:
                 row["error"] = str(e)[:100]
+            # 反代开关状态（2026-12-21）：该账号是否被用户停用于反代
+            try:
+                import openai_proxy as _op2
+                row["enabled"] = not _op2.account_disabled(key, name)
+            except Exception:
+                row["enabled"] = True
             out.append(row)
-        resp = {"provider": pid, "accounts": out}
-        Handler._PQ_CACHE[pid] = (now, resp)
-        self._send(200, resp)
+        # 2026-12-21：把算好的额度行（含 packages/free_models/daily_free）回灌 DS-Flash
+        # 池的调度缓存，避免「面板读一遍、选通道又读一遍」的重复上游请求。
+        try:
+            import openai_proxy as _op3
+            if _op3 and hasattr(_op3, "_dsflash_quota_put"):
+                keyprov = {"workbuddy_intl": "wbai"}.get(key, key)
+                for row in out:
+                    _op3._dsflash_quota_put(keyprov, row.get("name"), row)
+        except Exception:
+            pass
+        return {"provider": pid, "accounts": out}
+
+    def _r_api_proxy_account_toggle(self, body):
+        """账号级反代开关（2026-12-21）：勾选/取消勾选某账号是否参与反代。
+        body: {provider, name, enabled(bool)} → {provider, name, enabled}"""
+        pid = str(body.get("provider") or "").strip()
+        name = str(body.get("name") or "").strip()
+        if not pid or not name:
+            self._send(400, {"error": "缺少 provider 或 name"})
+            return
+        key = {"workbuddy_intl": "wbai"}.get(pid, pid)
+        enabled = bool(body.get("enabled", True))
+        try:
+            import openai_proxy as ox
+            # 合法性校验：只允许已知上游，且账号必须真实存在（防误写脏键）
+            load, _ok, _exp, _label = ox._pool_spec(key)
+            accs = load() or {}
+            if name not in accs:
+                self._send(404, {"error": "账号不存在：%s/%s" % (pid, name)})
+                return
+            ox.set_account_disabled(key, name, not enabled)
+            self._send(200, {"provider": pid, "name": name, "enabled": enabled})
+        except Exception as e:
+            self._send(500, {"error": str(e)[:160]})
 
     def _r_api_wbai_limits(self):
         """国际版限流实时态（面板用，2026-10-20）：
@@ -616,6 +860,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(e.status, {"error": {"message": ox._client_err_msg(e.status, e.message)}})
         except Exception as e:
             self._send(502, {"error": {"message": ox._client_err_msg(502, str(e))[:200]}})
+
+    def _r_v1_messages(self, body):
+        # Anthropic Messages 兼容层（Claude Code / Anthropic SDK）→ 复用 chat 管道
+        import compat_api as ca
+        ca.messages(self, body)
+
+    def _r_v1_count_tokens(self, body):
+        import compat_api as ca
+        ca.count_tokens(self, body)
+
+    def _r_v1_responses(self, body):
+        # OpenAI Responses 兼容层（Codex CLI）→ 复用 chat 管道
+        import compat_api as ca
+        ca.responses(self, body)
 
     def _r_api_run(self, body):
         platform = body.get("platform")
@@ -784,6 +1042,61 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                   "phone": (body.get("phone") or "").strip()}, name)
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
+        elif platform == "qwenwork":
+            tok = (body.get("token") or "").strip()
+            if not tok:
+                self._send(200, {"ok": False, "msg": "千问办公 token 不能为空"})
+            else:
+                # 从 JWT 里补齐身份与到期时间，避免手填遗漏导致额度页显示不全
+                uid = (body.get("user_id") or "").strip()
+                email = (body.get("email") or "").strip()
+                exp_iso = (body.get("expires_at") or "").strip()
+                try:
+                    import base64 as _b64
+                    import datetime as _dt
+                    p = tok.split(".")[1]
+                    p += "=" * (-len(p) % 4)
+                    pay = json.loads(_b64.urlsafe_b64decode(p.encode("ascii")).decode("utf-8"))
+                    uid = uid or str(pay.get("user_id") or pay.get("sub") or "")
+                    email = email or str(pay.get("email") or "")
+                    if not exp_iso and pay.get("exp"):
+                        exp_iso = _dt.datetime.fromtimestamp(
+                            int(pay["exp"]), _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                except Exception:
+                    pass
+                use = _save_cred("qwenwork",
+                                 {"token": tok,
+                                  "refresh_token": (body.get("refresh_token") or "").strip(),
+                                  "expires_at": exp_iso,
+                                  "user_id": uid,
+                                  "email": email,
+                                  # 手填的 RT 家族未知：默认按客户端（device）排首选链，
+                                  # 续期时另一条链会自动兜底
+                                  "refresh_kind": (body.get("refresh_kind") or "device")}, name)
+                _invalidate_state()
+                self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
+        elif platform == "tabbit":
+            ck = (body.get("cookie") or "").strip()
+            if not ck:
+                self._send(200, {"ok": False, "msg": "Tabbit Cookie 不能为空"})
+            else:
+                # 身份取 JWT 的 sub（登录态主键，跨登录会话稳定）。取不到会让
+                # cred_store 退化为整串 cookie 指纹，而 cookie 每次登录都变 →
+                # 每次重新导入都多一张重复卡，所以正常路径必须拿到 sub。
+                base = (body.get("base") or "").strip() or "https://web.tabbit.com"
+                uid = (body.get("user_id") or "").strip()
+                if not uid:
+                    try:
+                        import platforms.tabbit as _tbb
+                        uid = _tbb.stable_uid(ck)
+                    except Exception:
+                        uid = ""
+                rec = {"cookie": ck, "base": base}
+                if uid:
+                    rec["user_id"] = uid
+                use = _save_cred("tabbit", rec, name)
+                _invalidate_state()
+                self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "officeace":
             ak = (body.get("ak") or "").strip()
             sk = (body.get("sk") or "").strip()
@@ -808,6 +1121,50 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                   "device_id": (body.get("device_id") or "").strip()}, name)
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
+
+        elif platform == "raccoon":
+            # 商汤小浣熊：手机号+密码登录换网页会话 JWT（也兼容直接粘贴 token）。
+            tok = (body.get("token") or "").strip()
+            phone = (body.get("phone") or "").strip()
+            password = (body.get("password") or "").strip()
+            rec = {"phone": phone, "password": password,
+                   "nation_code": (body.get("nation_code") or "86").strip() or "86"}
+            if tok:
+                rec["token"] = tok
+                rec["refresh_token"] = (body.get("refresh_token") or "").strip()
+                import platforms.raccoon as _rcn
+                _uid = _rcn._jwt_uid(tok)
+                if _uid:
+                    rec["user_id"] = _uid
+                _exp = _rcn._jwt_exp(tok)
+                if _exp:
+                    import datetime as _dt
+                    rec["expires_at"] = _dt.datetime.fromtimestamp(
+                        _exp, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            elif phone and password:
+                try:
+                    import platforms.raccoon as _rcn
+                    access, refresh = _rcn.login_password(phone, password)
+                    rec["token"] = access
+                    rec["refresh_token"] = refresh
+                    _uid = _rcn._jwt_uid(access)
+                    if _uid:
+                        rec["user_id"] = _uid
+                    _exp = _rcn._jwt_exp(access)
+                    if _exp:
+                        import datetime as _dt
+                        rec["expires_at"] = _dt.datetime.fromtimestamp(
+                            _exp, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                except Exception as e:
+                    self._send(200, {"ok": False, "msg": "小浣熊登录失败：%s" % str(e)[:160]})
+                    return
+            else:
+                self._send(200, {"ok": False, "msg": "小浣熊需要手机号+密码（或直接粘贴 token）"})
+                return
+            use = _save_cred("raccoon", rec, name or ("小浣熊·" + (phone or "账号")))
+            _invalidate_state()
+            self._send(200, {"ok": True,
+                             "msg": "已登录并保存 %s" % use, "name": use})
 
         elif platform == "doubao":
             cookie = (body.get("cookie") or "").strip()
@@ -1120,6 +1477,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             out["ok"] = ok
             out["msg"] = msg
             self._send(200, out)
+        elif platform == "qwenwork":
+            # 千问办公短信直登：OAuth 授权码 + PKCE + 本地随机回调端口
+            # （授权页 https://qwenwork.cn/oauth2/auth → /signin，实测 #login-phone/#login-code）
+            try:
+                ok, msg, view = _oauth_start_qwenwork(
+                    phone, name, lambda g: _qwenwork_oauth_save(name, g))
+            except Exception as e:
+                ok, msg, view = False, "发起千问办公登录失败：%s" % str(e)[:150], None
+            out = dict(view or {})
+            out["ok"] = ok
+            out["msg"] = msg
+            self._send(200, out)
         elif platform not in _OAUTH_PROVIDERS:
             self._send(200, {"ok": False, "msg": "该平台暂不支持短信验证码登录"})
         elif not _has_playwright():
@@ -1204,6 +1573,75 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              "result": job["result"], "name": job["name"],
                              "platform": job["platform"]})
 
+    # ── 商汤小浣熊：手动签到（用已存登录态打开领取页，用户自己拖滑块）──
+    # 领取最后一步是阿里云滑块，纯后端过不了；此处只注入 xhx_token 打开首页，
+    # 首页顶部有「领取积分」入口，用户手动完成即可。token 由适配器负责续期。
+    # auto=true：打开页面后自动点「领取积分」+ 拟人拖滑块（失败安静退回手动）。
+    def _r_api_raccoon_open_claim(self, body):
+        name = (body.get("name") or "").strip()
+        auto = bool(body.get("auto"))
+        if not _has_playwright():
+            self._send(200, {"ok": False, "msg": "缺少依赖 playwright，无法拉起浏览器。"
+                                                 "请在看板所用 Python 下执行： pip install playwright "
+                                                 "然后 playwright install chromium。"})
+            return
+        try:
+            import platforms.raccoon as _rcn
+            accs = _rcn.load_accounts() or {}
+            if not accs:
+                self._send(200, {"ok": False, "msg": "未配置小浣熊账号"})
+                return
+            if name and name in accs:
+                ent = accs[name]
+            elif len(accs) == 1:
+                name, ent = next(iter(accs.items()))
+            else:
+                self._send(200, {"ok": False, "msg": "请指定要签到的账号名"})
+                return
+            # 先确保 access 有效（过期则用 refresh/密码自动续期），拿最新 token 注入 cookie
+            try:
+                _rcn.ensure_token(ent, name=name)
+            except Exception:
+                pass
+            tok = str(ent.get("token") or "").strip()
+            if not tok:
+                self._send(200, {"ok": False, "msg": "该账号无可用登录态，请先重新登录后再试"})
+                return
+        except Exception as e:
+            self._send(200, {"ok": False, "msg": "读取账号失败：%s" % str(e)[:120]})
+            return
+        # 浏览器窗口需保持打开，放到后台线程，避免阻塞本次 HTTP 请求
+        if auto:
+            jid = _new_claim_job("raccoon", name)
+            threading.Thread(target=_run_claim_job, args=(jid, "raccoon", name, {"xhx_token": tok}),
+                             daemon=True).start()
+            self._send(200, {"ok": True, "job": jid,
+                             "msg": "已启动小浣熊一键签到（账户：%s）：自动点「领取积分」→ 拟人拖滑块 → 校验；浏览器窗口保持打开，失败可在窗口里手动拖。" % name})
+            return
+        def _bg():
+            try:
+                import browser_login as blmod
+                blmod.manual_browser_claim("raccoon", {"xhx_token": tok},
+                                           progress=lambda s, t: log("[raccoon] %s: %s" % (s, t)))
+            except Exception as e:
+                log("[raccoon] 手动签到拉浏览器异常：%s" % str(e)[:160])
+        threading.Thread(target=_bg, daemon=True).start()
+        self._send(200, {"ok": True,
+                         "msg": "已拉起浏览器打开小浣熊领取页（账户：%s）。首页顶部点「领取积分」→ 拖动滑块 → 完成；签到窗口保持打开，签完关闭即可。" % name})
+
+    def _r_api_raccoon_claim_status(self):
+        """小浣熊一键签到作业状态：?job=claimN。与 browser_login_status 同构。"""
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        jid = (q.get("job") or [""])[0]
+        job = CLAIM_JOBS.get(jid)
+        if not job:
+            self._send(404, {"error": "job not found"})
+        else:
+            self._send(200, {"job": jid, "status": job["status"], "text": job["text"],
+                             "finished": job["finished"], "ok": job["ok"],
+                             "result": job["result"], "name": job["name"],
+                             "platform": job["platform"]})
+
 
 # ── 路由表（2026-10-13 路由表化：elif 巨链 → 显式分发表）─────────────────
 # 新增路由 = 写一个 Handler._r_* 方法 + 在下表注册一行；do_GET/do_POST 不再改动。
@@ -1211,6 +1649,7 @@ _GET_ROUTES = {
     "/": Handler._r_index,
     "/index.html": Handler._r_index,
     "/dashboard": Handler._r_index,
+    "/assets/token_panel.js": Handler._r_assets_token_panel,
     "/tokens": Handler._r_tokens,
     "/api/tokens": Handler._r_api_tokens,
     "/api/stream": Handler._r_api_stream,
@@ -1223,6 +1662,7 @@ _GET_ROUTES = {
     "/api/progress": Handler._r_api_progress,
     "/api/log": Handler._r_api_log,
     "/api/account/browser_login_status": Handler._r_api_account_browser_login_status,
+    "/api/raccoon/claim_status": Handler._r_api_raccoon_claim_status,
     "/api/account/oauth_status": Handler._r_api_account_oauth_status,
     "/api/officeace/status": Handler._r_api_officeace_status,
     "/api/ping": Handler._r_api_ping,
@@ -1230,6 +1670,9 @@ _GET_ROUTES = {
 
 _POST_ROUTES = {
     "/v1/chat/completions": Handler._r_v1_chat_completions,
+    "/v1/messages": Handler._r_v1_messages,
+    "/v1/messages/count_tokens": Handler._r_v1_count_tokens,
+    "/v1/responses": Handler._r_v1_responses,
     "/api/run": Handler._r_api_run,
     "/api/refresh": Handler._r_api_refresh,
     "/api/account/wb_send": Handler._r_api_account_wb_send,
@@ -1247,4 +1690,6 @@ _POST_ROUTES = {
     "/api/officeace/status": Handler._r_api_officeace_status_post,
     "/api/account/browser_login": Handler._r_api_account_browser_login,
     "/api/account/browser_login_status": Handler._r_api_account_browser_login_status_post,
+    "/api/raccoon/open_claim": Handler._r_api_raccoon_open_claim,
+    "/api/proxy_account_toggle": Handler._r_api_proxy_account_toggle,
 }

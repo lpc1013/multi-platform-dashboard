@@ -68,12 +68,23 @@ class TestPoolQuotaProviderValidation(unittest.TestCase):
             self.assertNotIn("未知上游", str(body.get("error") or ""))
 
     def test_decommissioned_providers_rejected(self):
-        """2026-10-22 反代下架：teleagent / tabbit 不再有池，必须显式 400，
-        而不是悄悄回落成别的上游的账号列表。"""
-        for pid in ("teleagent", "tabbit"):
+        """2026-10-22 反代下架 teleagent；tabbit 于 2026-12-01 重新接入，
+        因此它必须能从白名单里通过校验（不再属于「已下架」集合）。"""
+        for pid in ("teleagent",):
             code, body = self._call("/api/pool_quota?provider=" + pid)
             self.assertEqual(code, 400, "%s 应已下架" % pid)
             self.assertIn("未知上游", body["error"])
+
+    def test_tabbit_reactivated_in_pool_whitelist(self):
+        """回归：tabbit 重新接入后，pool_quota 必须认它（否则面板额度展开 400）。"""
+        from unittest import mock
+        h = _FakeHandler("/api/pool_quota?provider=tabbit&force=1")
+        with mock.patch("openai_proxy._pool_spec",
+                        return_value=(lambda: {}, None, None, "Tabbit")):
+            webapi.Handler._r_api_pool_quota(h)
+        code, body = h.sent
+        self.assertEqual(code, 200, "tabbit 被误判为未知 provider")
+        self.assertNotIn("未知上游", str(body.get("error") or ""))
 
 
 if __name__ == "__main__":

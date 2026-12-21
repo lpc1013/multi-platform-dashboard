@@ -180,31 +180,44 @@ class TestSignAndFingerprint(unittest.TestCase):
 
 
 class TestRouteOf(unittest.TestCase):
-    """2026-10-22 Tabbit / TeleAgent 反代下架后的路由回归。
+    """2026-12-01 Tabbit 移出反代池后的路由回归。
 
-    账号管理（导入/登录/额度）保留，但反代路由已删：tb: 前缀与
-    chat-*（TeleAgent 专属模型）都不再有专属通道，route_of 一律
-    归一 codearts，客户端不会把请求误路由到已不存在的上游。
+    用户定案「Tabbit 不接入反代池」：账号/额度/签到保留，反代侧一个模型都不给。
+    老客户端配置里的 `tb:xxx` / `TB-xxx` 必须被**识别**出来并当场 400，
+    而不是被 route_of 兜底归到 CodeArts、再按字面丢给华为网关回
+    TM.000010051「无权调用该模型」——那会被误读成模型不存在。
     """
 
-    def test_tb_prefix_falls_back_to_codearts(self):
+    def test_tb_model_detected(self):
+        for m in ("tb:Default", "TB:glm", "tb:DeepSeek-V4.1-Flash",
+                  "TB-Kimi-K3", "tb-默认", "TB-默认"):
+            self.assertTrue(ox.tabbit_model(m), m)
+        for m in ("CA-glm-5.2", "wb:auto", "ds-flash", "", None):
+            self.assertFalse(ox.tabbit_model(m), m)
+
+    def test_tb_prefix_no_longer_routes_to_tabbit(self):
+        # 兜底仍是 codearts（route_of 不做拦截），真正的拒绝发生在 relay 入口
         self.assertEqual(ox.route_of("tb:Default"), "codearts")
-        self.assertEqual(ox.route_of("TB:glm"), "codearts")
+        self.assertEqual(ox.route_of("TB-Kimi-K3"), "codearts")
+
+    def test_no_tabbit_prefix_in_catalog(self):
+        self.assertNotIn("tabbit", ox.MODEL_PREFIX)
+        self.assertNotIn("TB", ox.PREFIX_PROV)
+        self.assertNotIn("tabbit", [c[0] for c in ox._DSFLASH_CHANNELS])
 
     def test_other_prefixes_unchanged(self):
         self.assertEqual(ox.route_of("wb:auto"), "wbai")
+        self.assertEqual(ox.route_of("WB-glm-5.3"), "wbai")
+        self.assertEqual(ox.route_of("CA-glm-5.2"), "codearts")
         self.assertEqual(ox.route_of("chat-max"), "codearts")
         self.assertEqual(ox.route_of(""), "codearts")
 
     def test_dsflash_unified_pool(self):
-        # deepseek-v4.1-flash 现收口到 DS-Flash 统一池（不再单独走 codearts）
+        # deepseek-v4.1-flash 收口到 DS-Flash 统一池（池里已无 tabbit 通道）
         self.assertEqual(ox.route_of("ds-flash"), "dsflash")
         self.assertEqual(ox.route_of("ds4.1-flash"), "dsflash")
         self.assertEqual(ox.route_of("deepseek-v4.1-flash"), "dsflash")
-        # tb: 前缀已失效：连 DS 模型也不走 Tabbit（统一池按裸模型名匹配，
-        # 带前缀即视为普通模型名 → codearts）
-        self.assertEqual(ox.route_of("tb:DeepSeek-V4.1-Flash"), "codearts")
-        self.assertEqual(ox.route_of("tb:deepseek-v4.1-flash"), "codearts")
+        self.assertEqual(ox.route_of("DeepSeek-V4.1-Flash"), "dsflash")
 
 
 class TestChatStream(unittest.TestCase):

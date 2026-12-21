@@ -129,10 +129,17 @@ class PoolModelTest(unittest.TestCase):
         models = {(p, m) for p, m, _w in ox._DSFLASH_CHANNELS}
         self.assertIn(("officeace", "deepseek-v4.1-flash"), models)
 
-    def test_wbai_channels_untouched(self):
+    def test_wbai_free_row_via_sentinel_and_paid_row_kept(self):
+        # 2026-11-18：国际版免费行限免到期，曾移除通道；
+        # 2026-12-21：实测「深求」限免活动回归（三号目录均回到 deepseek-v4.1-flash
+        #   x0.00，至 2027-01-01 00:00 +08:00），但活动会反复上下线 —— 不硬编码
+        #   免费行名，改用哨兵 `@deepseek_free` 运行时按目录/活动解析，到期自动退出。
+        # 付费行 -sg（x0.11）实测仍在，保留补并发容量。
         models = {(p, m) for p, m, _w in ox._DSFLASH_CHANNELS}
-        self.assertIn(("wbai", "deepseek-v4.1-flash"), models)
+        self.assertIn(("wbai", "@deepseek_free"), models)
         self.assertIn(("wbai", "deepseek-v4.1-flash-sg"), models)
+        # 免费行绝不能再以硬编码名字出现在通道表里（活动下线时会打空）
+        self.assertNotIn(("wbai", "deepseek-v4.1-flash"), models)
 
     def test_codearts_conn_limit_is_3(self):
         self.assertEqual(ox._DSFLASH_MAX_CONN["codearts"], 3)

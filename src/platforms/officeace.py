@@ -912,8 +912,11 @@ def _req(ent, path, method="GET", body=None, extra=None, timeout=25, _tries=3):
     last = None
     for attempt in range(1, _tries + 1):
         try:
+            # 剥代理：本机 HTTPS_PROXY（如 127.0.0.1:50306/7890）抖动会重置连接 → 10054。
+            # 与同文件 chat_stream / gw_models 一致：OfficeACE 云端直连可达，不走本地代理。
             r = requests.request(method.upper(), url, headers=h,
-                                 data=(body_text or None), timeout=timeout, verify=False)
+                                 data=(body_text or None), timeout=timeout, verify=False,
+                                 proxies={"http": None, "https": None})
         except Exception as e:
             last = e
             if _conn_retryable(e) and attempt < _tries:
@@ -1117,7 +1120,9 @@ def read_account(name, ent):
     empty = {"name": name, "ok": False, "error": None, "level": "OfficeACE",
              "signed_today": False,
              "credits": {"remain": 0, "total": 0, "used": 0},
-             "packages": [], "extra": {"phone": _phone}}
+             "packages": [], "extra": {"phone": _phone},
+             # 未订购套餐的终态标记（run_task 据此直接回准确原因，不盲打 claim）
+             "not_subscribed": False}
     if not (ent.get("ak") and ent.get("sk")):
         empty["error"] = "凭据不完整（缺 AK/SK），请点「从本地客户端导入」或改用永久访问密钥"
         return empty
@@ -1162,6 +1167,22 @@ def read_account(name, ent):
     d = (j.get("data") if isinstance(j, dict) else None) or j or {}
     if isinstance(d, dict) and isinstance(d.get("subscription"), dict):
         d = d["subscription"]
+    # ⚠ 2026-12-21 根因修复：`subscribe_status=UNSUBSCRIBED` 是**账号没订购套餐**的
+    # 终态，不是鉴权失败。旧实现把它当 200 正常响应继续解析 → 得到空 skus/空 bonus
+    # → 卡片显示 0 积分且 can_sign_in=True（看着像「能签但签不上」），签到必回
+    # OfficeAce.11020604「未订购套餐」，而旧文案又把它译成「客户端登录态可能已过期」，
+    # 让用户反复重登（实测该号 IAM caller-identity 正常、AK/SK 有效、CodeArts 同号签到可用）。
+    if isinstance(d, dict) and str(d.get("subscribe_status") or "").upper() == "UNSUBSCRIBED":
+        empty["ok"] = False
+        empty["error"] = ("该华为云账号未订购 OfficeACE 套餐（subscribe_status=UNSUBSCRIBED），"
+                          "无可用积分、无每日签到资格。请在 OfficeACE 官网为这个账号开通"
+                          "「个人体验版/体验套餐」后重试；AK/SK 与登录态本身是有效的。")
+        empty["extra"] = {"phone": _phone, "expires_at": ent.get("expires_at"),
+                          "expired": exp, "subscribe_status": "UNSUBSCRIBED",
+                          "not_subscribed": True, "permanent": permanent,
+                          "user_id": ent.get("user_id")}
+        empty["not_subscribed"] = True
+        return empty
     info = _parse_subscription(d if isinstance(d, dict) else {})
 
     plan = "OfficeACE 会员"
@@ -1228,6 +1249,26 @@ def run_task(name, ent, task_key):
 
     # 客户端是带 JSON body 调的；不带 body 时服务端会以 500 + OfficeAce.11020001 应答
     # （那是空 body 的 bug，会被误读成「领取失败」）。所以先带 {} 打，失败再退回无 body。
+    # ⚠ 2026-12-21：凭证**永久 AK 且 /v1/subscription 为 UNSUBSCRIBED** 的号，最终状态
+    # 必然是「未订购套餐」（实测：POST /claim → 403 OfficeAce.11020604）。先读订阅状态给
+    # 出准确原因，不再盲打 claim 后把 403 误译成「登录态可能已过期」。
+    if _is_permanent(ent):
+        st_sub, j_sub = _req(ent, SUB_PATH)
+        if st_sub == 200 and isinstance(j_sub, dict) \
+                and str(j_sub.get("subscribe_status") or "").upper() == "UNSUBSCRIBED":
+            return {"ok": False, "state": "not_subscribed",
+                    "msg": "该华为云账号未订购 OfficeACE 套餐（subscribe_status=UNSUBSCRIBED），"
+                           "无每日签到资格。请在 OfficeACE 官网为该账号开通个人体验版/体验套餐；"
+                           "本号是永久 AK/SK，密钥与登录态均正常，重登无效。"}
+    # 临时凭证的号：read_account 先在只读路径给出了 not_subscribed（不发写请求、幂等）
+    if not _is_permanent(ent):
+        try:
+            _ra = read_account(name, ent)
+            if isinstance(_ra, dict) and _ra.get("not_subscribed"):
+                return {"ok": False, "state": "not_subscribed",
+                        "msg": str(_ra.get("error") or "").strip() or "该华为云账号未订购 OfficeACE 套餐"}
+        except Exception:
+            pass
     st, j = _req(ent, CLAIM_PATH, method="POST", body={})
     bare_body = False
     if st in (400, 405, 415) or (isinstance(j, dict) and str(j.get("error_code", "")).startswith("APIG")):
@@ -1259,6 +1300,16 @@ def run_task(name, ent, task_key):
         # bonus_skus 为空 = 今天没有可领的了 = 今日已签
         return {"ok": True, "msg": "今日已领取过（暂无可领奖励），明天再来", "state": "already"}
 
+    # 2026-12-21：网关明确回「未订购套餐」（OfficeAce.11020604，HTTP 403）＝账号没有订阅
+    # 这项服务，不是登录态问题。该码必须先于 401/403 分支判定——旧实现落进「华为网关鉴权
+    # 失败（客户端登录态可能已过期）」，用户反复重登也无效（实测该号 IAM caller-identity
+    # 正常、CodeArts 同号签到可用，/v1/subscription 恒为 subscribe_status=UNSUBSCRIBED）。
+    if code == "OfficeAce.11020604" or "未订购" in msg or "not subscribed" in msg.lower():
+        tail = ("（本号是永久 AK/SK，密钥与登录态均正常，重登无效）"
+                if _is_permanent(ent) else "（若重登后仍无效，说明该华为云账号确实没有 OfficeACE 权益）")
+        return {"ok": False, "state": "not_subscribed",
+                "msg": "该华为云账号未订购 OfficeACE 套餐（%s），无法领取每日签到积分%s"
+                       % (str(j.get("error_msg") if isinstance(j, dict) else "") or "未订购套餐", tail)}
     if st in (401, 403) or code.startswith("APIG"):
         return {"ok": False, "msg": "华为网关鉴权失败：%s（客户端登录态可能已过期）" % msg}
     return {"ok": False, "msg": "领取失败（HTTP %s）：%s" % (st, msg), "state": "failed"}
@@ -1276,16 +1327,27 @@ def run_task(name, ent, task_key):
 #     ⚠ 上游把 max_tokens 当「推理+正文」总预算，给小了 200 但正文空
 #       （finish_reason=length）→ 本地追加 1024 下限（<16 原样透传）
 #   · 关联头 Chat-Id / Session-Id（32hex，本地生成）+ lang: en
-_GW_CACHE = {"ts": 0.0, "host": "", "key": "", "secret": ""}
+_GW_CACHE = {"ts": 0.0, "host": "", "key": "", "secret": "", "uid": ""}
 _GW_TTL = 600.0
-_MODELS_CACHE = {"ts": 0.0, "ids": []}
+_MODELS_CACHE = {"ts": 0.0, "ids": [], "uid": ""}
+
+
+def _gw_uid(ent):
+    """账号稳定标识（多号共用缓存时必须按号隔离，防串号）。"""
+    return str((ent or {}).get("user_id") or (ent or {}).get("ak") or "")[:60]
 
 
 def gw_credentials(ent, force=False):
     """订阅响应里的模型网关三件套，返回 (host, app_key, app_secret)。TTL 缓存；
-    刷新失败时回退上次缓存（Basic 对不过期，缓存旧值无害）。失败抛 RuntimeError。"""
+    刷新失败时回退上次缓存（Basic 对不过期，缓存旧值无害）。失败抛 RuntimeError。
+
+    ⚠ 2026-12-21：缓存按账号隔离（`uid`）。旧实现全局单槽：账号 A 先取到三件套后，
+    账号 B（未订购套餐 / 已过期）直接命中 A 的缓存 → 以 B 的身份却拿 A 的 key 去聊天，
+    上游 403/错号。现在命中条件必须 uid 相同。"""
     now = time.time()
-    if not force and _GW_CACHE["key"] and now - _GW_CACHE["ts"] < _GW_TTL:
+    uid = _gw_uid(ent)
+    if not force and _GW_CACHE["key"] and _GW_CACHE.get("uid") == uid \
+            and now - _GW_CACHE["ts"] < _GW_TTL:
         return _GW_CACHE["host"], _GW_CACHE["key"], _GW_CACHE["secret"]
     st, j = _req(ent, SUB_PATH, timeout=20)
     if st != 200:
@@ -1293,6 +1355,8 @@ def gw_credentials(ent, force=False):
     d = (j.get("data") if isinstance(j, dict) else None) or j or {}
     if isinstance(d, dict) and isinstance(d.get("subscription"), dict):
         d = d["subscription"]
+    if isinstance(d, dict) and str(d.get("subscribe_status") or "").upper() == "UNSUBSCRIBED":
+        raise RuntimeError("该华为云账号未订购 OfficeACE 套餐（subscribe_status=UNSUBSCRIBED），无模型网关")
     mi = (d.get("model_infos") or [{}])[0]
     host = str(mi.get("model_api_url_base") or "").strip().strip("/")
     auth = mi.get("model_auth_info") or {}
@@ -1300,7 +1364,7 @@ def gw_credentials(ent, force=False):
     secret = str(auth.get("model_app_secret") or "").strip()
     if not (host and key and secret):
         raise RuntimeError("订阅响应缺少模型网关三件套（账号可能未开通）")
-    _GW_CACHE.update(ts=now, host=host, key=key, secret=secret)
+    _GW_CACHE.update(ts=now, host=host, key=key, secret=secret, uid=uid)
     return host, key, secret
 
 
@@ -1315,9 +1379,11 @@ def _gw_headers(host_key_secret):
 
 
 def gw_models(ent, force=False):
-    """模型目录（{host}/v2/models，OpenAI 形状）。TTL 缓存；失败抛异常。"""
+    """模型目录（{host}/v2/models，OpenAI 形状）。TTL 缓存（按账号隔离）；失败抛异常。"""
     now = time.time()
-    if not force and _MODELS_CACHE["ids"] and now - _MODELS_CACHE["ts"] < _GW_TTL:
+    uid = _gw_uid(ent)
+    if not force and _MODELS_CACHE["ids"] and _MODELS_CACHE.get("uid") == uid \
+            and now - _MODELS_CACHE["ts"] < _GW_TTL:
         return list(_MODELS_CACHE["ids"])
     host, key, secret = gw_credentials(ent, force=force)
     r = requests.get("https://%s/v2/models" % host, headers=_gw_headers((host, key, secret)),
@@ -1326,7 +1392,7 @@ def gw_models(ent, force=False):
         raise RuntimeError("models HTTP %s %s" % (r.status_code, r.text[:100]))
     ids = [m.get("id") for m in (r.json().get("data") or []) if m.get("id")]
     if ids:
-        _MODELS_CACHE.update(ts=now, ids=ids)
+        _MODELS_CACHE.update(ts=now, ids=ids, uid=uid)
     return ids
 
 

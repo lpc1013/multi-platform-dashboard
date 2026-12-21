@@ -80,6 +80,8 @@ TELEAGENT_ACCOUNTS_FILE = data_dir.path("teleagent_accounts.json")
 WORKBUDDY_AI_ACCOUNTS_FILE = data_dir.path("workbuddy_ai_accounts.json")
 TABBIT_ACCOUNTS_FILE = data_dir.path("tabbit_accounts.json")
 DOUBAO_ACCOUNTS_FILE = data_dir.path("doubao_accounts.json")
+QWENWORK_ACCOUNTS_FILE = data_dir.path("qwenwork_accounts.json")
+RACCOON_ACCOUNTS_FILE = data_dir.path("raccoon_accounts.json")
 
 # 各平台的凭据文件（供「添加 / 删除 / 本地导入」统一寻址）
 CRED_FILES = {
@@ -93,6 +95,9 @@ CRED_FILES = {
     "codearts": CODEARTS_ACCOUNTS_FILE,
     "workbuddy_ai": WORKBUDDY_AI_ACCOUNTS_FILE,
     "doubao": DOUBAO_ACCOUNTS_FILE,
+    "qwenwork": QWENWORK_ACCOUNTS_FILE,
+    "tabbit": TABBIT_ACCOUNTS_FILE,
+    "raccoon": RACCOON_ACCOUNTS_FILE,
 }
 
 # 各平台「身份指纹」字段（按优先级）：同一个指纹 = 同一个账号，只是显示名/令牌可能变了
@@ -130,6 +135,12 @@ IDENT_FIELDS = {
     # 豆包：user_id=uid_tt/odin_tt（ByteDance 系用户 id，跨登录会话稳定）；
     #   取不到才退化为整串 cookie（同 codearts 降级路径）
     "doubao": ("user_id", "phone", "cookie"),
+    # 千问办公：user_id=JWT 的 user_id/sub（UUID 主键稳定）；access 会经 deviceToken
+    #   refresh 轮换（RT 一次性），绝不能当指纹
+    "qwenwork": ("user_id", "email", "token"),
+    # 商汤小浣熊：user_id=JWT 的 sub（账号主键稳定）；网页会话 token 会经 refresh/重登轮换，
+    #   不能当指纹，phone 是稳定兜底
+    "raccoon": ("user_id", "phone", "token"),
 }
 
 # 「粘贴添加」时若用户没填备注名，用这个前缀 + 手机号/ID 尾号 自动起名，
@@ -139,6 +150,9 @@ DEFAULT_LABEL = {
     "trae": "Trae", "qoder": "Qoder", "zcode": "ZCode",
     "officeace": "OfficeACE", "codearts": "CodeArts",
     "workbuddy_ai": "WB国际版", "doubao": "豆包",
+    "qwenwork": "千问办公",
+    "tabbit": "Tabbit",
+    "raccoon": "小浣熊",
 }
 
 
@@ -393,6 +407,31 @@ def doubao_stable_uid(cookie_str):
     return m.group(1).strip() if m else ""
 
 
+def tabbit_stable_uid(cookie_str):
+    """Tabbit 身份 = Cookie 里那个登录 JWT 的 sub（UUID 主键，换 cookie 不变）。
+
+    与 platforms/tabbit.py::stable_uid 同口径；这里独立实现避免
+    cred_store → platforms 的循环依赖。cookie 串整体绝不能当指纹 ——
+    Tabbit 每次登录都会换一批 cookie，用它做 ident 会每次导入都多一张卡。
+    """
+    import base64 as _b64
+    import json as _json
+    import re as _re
+    for m in _re.finditer(r"eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}",
+                          str(cookie_str or "")):
+        tok = m.group(0)
+        try:
+            seg = tok.split(".")[1]
+            seg += "=" * (-len(seg) % 4)
+            pay = _json.loads(_b64.urlsafe_b64decode(seg.encode("ascii")).decode("utf-8"))
+            uid = str((pay or {}).get("sub") or "").strip()
+            if uid:
+                return uid
+        except Exception:
+            continue
+    return ""
+
+
 def ensure_identity(pid, rec):
     """把稳定身份回填进 rec（幂等，就地修改并返回）。
 
@@ -422,6 +461,11 @@ def ensure_identity(pid, rec):
     elif pid == "officeace":
         if str(rec.get("user_id") or "").strip():
             rec["user_id"] = officeace_stable_uid(rec.get("user_id"))
+    elif pid == "tabbit":
+        if not str(rec.get("user_id") or "").strip():
+            uid = tabbit_stable_uid(rec.get("cookie"))
+            if uid:
+                rec["user_id"] = uid
     return rec
 
 

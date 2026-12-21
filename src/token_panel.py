@@ -643,46 +643,59 @@ def _merge_qoder(data):
     return data
 
 
-def collect(force=False):
-    """取数据：优先返回新鲜缓存；过期/强制则重新扫描（与后台线程去重）。"""
-    now = time.time()
-    do_scan = False
-    with _lock:
-        fresh = (_cache["data"] is not None
-                 and (now - _cache["ts"]) < TTL
-                 and not force)
-        if fresh:
-            return _cache["data"]
-        if _cache["scanning"]:
-            do_scan = False  # 交给在跑的扫描
-        else:
-            _cache["scanning"] = True
-            do_scan = True
-
-    if do_scan:
-        try:
-            data = _merge_qoder(_run_dump())
-        except Exception as e:
-            with _lock:
-                _cache["err"] = str(e)
-                _cache["scanning"] = False
-            return _cache["data"]
+def _scan_worker():
+    """后台扫描线程：采集完成后原子替换缓存并清除 scanning 标记。"""
+    try:
+        data = _merge_qoder(_run_dump())
         with _lock:
             _cache["data"] = data
             _cache["ts"] = time.time()
             _cache["err"] = None
+    except Exception as e:
+        with _lock:
+            _cache["err"] = str(e)
+    finally:
+        with _lock:
             _cache["scanning"] = False
-        return data
 
-    # 等待在跑的扫描完成（最多 SCAN_TIMEOUT）
+
+def _spawn_scan():
+    threading.Thread(target=_scan_worker, daemon=True, name="token-scan").start()
+
+
+def collect(force=False):
+    """取数据：stale-while-revalidate。
+
+    2026-12-21：旧实现缓存一过期就同步跑 Node 扫描（12–15s），用户每次进面板都要等，
+    且 60s TTL 意味着几乎每次打开都命中最坏情况。现改为：
+      · 有新缓存且未过期 → 直接返回；
+      · 有旧缓存但已过期 → **立即返回旧数据**，同时后台起线程重扫，下次打开即新；
+      · 完全无缓存（进程刚起）或 force=True → 等本轮扫描完成再返回。
+    """
+    now = time.time()
+    with _lock:
+        have = _cache["data"] is not None
+        fresh = have and (now - _cache["ts"]) < TTL and not force
+        if fresh:
+            return _cache["data"]
+        if have and not force:
+            if not _cache["scanning"]:
+                _cache["scanning"] = True
+                _spawn_scan()
+            return _cache["data"]
+        if not _cache["scanning"]:
+            _cache["scanning"] = True
+            _spawn_scan()
+
+    # 冷启动（无缓存）或显式 force：等待扫描完成（最多 SCAN_TIMEOUT）
     deadline = time.time() + SCAN_TIMEOUT
     while time.time() < deadline:
         with _lock:
-            if _cache["data"] is not None:
+            if (not _cache["scanning"]) and _cache["data"] is not None:
                 return _cache["data"]
-            if not _cache["scanning"]:
+            if (not _cache["scanning"]) and not force:
                 break
-        time.sleep(0.5)
+        time.sleep(0.1)
     with _lock:
         return _cache["data"]
 
@@ -705,7 +718,7 @@ def render_html():
 def _background_refresh():
     while True:
         try:
-            collect()
+            collect(force=True)
         except Exception:
             pass
         time.sleep(TTL)

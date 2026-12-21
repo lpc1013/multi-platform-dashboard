@@ -35,7 +35,7 @@ def _ok_lines(text):
 
 class TestChatSelfCheckModels(unittest.TestCase):
     def test_chain_head_is_free_model(self):
-        self.assertEqual(wai._selfcheck_models()[0], "deepseek-v4.1-flash")
+        self.assertEqual(wai._selfcheck_models()[0], "hy4flash-free")
 
     def test_paid_model_14018_falls_through_to_free_model(self):
         """fast-model 报 14018 → 自动换链上首个免费模型并成功。"""
@@ -50,8 +50,8 @@ class TestChatSelfCheckModels(unittest.TestCase):
         with mock.patch.object(wai, "chat_stream", side_effect=fake):
             r = wai.run_task("A", {}, "chat")
         self.assertTrue(r["ok"], r)
-        self.assertIn("deepseek-v4.1-flash", r["msg"])
-        self.assertEqual(calls[0], "deepseek-v4.1-flash")   # 不再先打付费行
+        self.assertIn("hy4flash-free", r["msg"])
+        self.assertEqual(calls[0], "hy4flash-free")   # 不再先打付费行
 
     def test_all_models_quota_exhausted_reports_clear_reason(self):
         def fake(ent, body, name=None):
@@ -76,7 +76,7 @@ class TestChatSelfCheckModels(unittest.TestCase):
         self.assertEqual(len(calls), 1)                     # 账号级失效换模型无意义
 
     def test_empty_content_falls_through(self):
-        seq = {"deepseek-v4.1-flash": ['data: %s' % json.dumps({"choices": []}), "data: [DONE]"]}
+        seq = {"hy4flash-free": ['data: %s' % json.dumps({"choices": []}), "data: [DONE]"]}
 
         def fake(ent, body, name=None):
             return iter(seq.get(body["model"], _ok_lines("好的")))
@@ -84,7 +84,7 @@ class TestChatSelfCheckModels(unittest.TestCase):
         with mock.patch.object(wai, "chat_stream", side_effect=fake):
             r = wai.run_task("A", {}, "chat")
         self.assertTrue(r["ok"], r)
-        self.assertNotIn("deepseek-v4.1-flash", r["msg"])   # 落到链上下一个模型
+        self.assertNotIn("hy4flash-free", r["msg"])   # 落到链上下一个模型
 
 
 if __name__ == "__main__":

@@ -17,7 +17,10 @@ CodeArts Agent（码道 / 华为云）· 看板平台适配器
         Signature     = HMAC-SHA256(secretKey, StringToSign) 的 hex
         Authorization = "SDK-HMAC-SHA256 Access=<AK>, SignedHeaders=a;b;c, Signature=<hex>"
 
-每日奖励：campaignId=1 / type=USER_LOGIN /「每日签到领 1000 积分」/ 30 天有效 /
+每日奖励：type=USER_LOGIN（如 campaignId=34，title「每日签到领 50 积分」），
+          奖励金额/活动 id 一律取自接口 benefitAmount / campaignId，**不得写死**
+          （2026-12-21 实测：上游已把每日签到从 campaignId=1 / 1000 积分
+          改为 campaignId=34 / 50 积分，写死会导致标签与排除逻辑全部失真）。
           北京时间 00:00（UTC+8）重置。重复领取返回 code=40001
           「尚未到达权益刷新时间，暂时无法领取」。
 
@@ -54,7 +57,10 @@ ROOT = os.path.dirname(HERE)
 
 PLATFORM = "codearts"
 LABEL = "CodeArts Agent"
-TASKS = [{"key": "checkin", "label": "每日领取 1000 积分", "daily": True}]
+# 任务文案不得写死奖励额：上游 2026-12-21 已把每日签到从 1000 积分改为 50 积分，
+# 且以后还可能再变。标签只说「每日签到」，金额由 read_account 从 delivery 的
+# benefitAmount 实时取值（today_reward），前端卡片/详情页据此渲染。
+TASKS = [{"key": "checkin", "label": "每日签到", "daily": True}]
 
 SNAP = "https://snap-access.cn-north-4.myhuaweicloud.com"
 DEFAULT_HOST = SNAP
@@ -72,6 +78,8 @@ CONFIRM_PATH = "/v1/ops/confirm"
 STATS_PATH = "/snap-manager/v1/statistics/plugin"
 CHANNEL = "IDE"
 ALGO = "SDK-HMAC-SHA256"
+# 每日签到活动的 campaignId 上游可改（2026-12-21：1 → 34），
+# 故先按 type=USER_LOGIN 匹配，DAILY_CAMPAIGN_ID 仅作最后兜底，不再作为排除条件。
 DAILY_CAMPAIGN_ID = 1
 COMMON_HDR = {"Agent-Type": "PromptCenter", "X-Language": "zh-cn"}
 
@@ -541,6 +549,34 @@ def _refresh_if_needed(name, ent, allow_browser=True):
     return True
 
 
+def keepalive_tick(margin_s=1800):
+    """短周期保活（供 server 的后台线程每 5 分钟调用一次）。
+
+    2026-12-21：CodeArts STS 只有 1 小时寿命，而全量巡检 4 小时一次 → 等不到续期
+    就过期（用户反馈 195 号「不是持续保持有效」）。这里只读凭据文件、只处理
+    临期（≤30 分钟）账号：有 refresh_token 走 DPoP 刷新，无 refresh_token 走
+    已存档的 SSO 会话静默续登（内部已有 5 分钟失败冷却，不会反复拉浏览器）。
+    返回 [(name, ok, msg)]，无临期账号返回 []。"""
+    out = []
+    try:
+        accs = load_accounts()
+    except Exception as e:
+        return [("*", False, "读取凭据失败：%s" % str(e)[:80])]
+    for name, ent in (accs or {}).items():
+        try:
+            if not isinstance(ent, dict) or not (ent.get("ak") and ent.get("sk")):
+                continue
+            if _is_permanent(ent):
+                continue
+            if expired(ent) is not True and _expiring_soon(ent, margin_s) is not True:
+                continue
+            ok = _refresh_if_needed(name, ent, allow_browser=True)
+            out.append((name, bool(ok), _SILENT_STATE.get("msg") or ""))
+        except Exception as e:
+            out.append((name, False, "保活异常：%s" % str(e)[:80]))
+    return out
+
+
 # ───────────────────────── 读取 ─────────────────────────
 def _items(j):
     d = (j or {}).get("data")
@@ -579,6 +615,29 @@ def fetch_credits(ent):
         "bonus_remain": g(bonus, "package_credit_remain") if bonus else None,
         "metrics": metrics,
     }, None
+
+
+def _pick_daily(items):
+    """在 delivery 列表里定位「每日签到」活动。
+
+    匹配优先级（2026-12-21 上游改 id 后修正）：
+      ① type == USER_LOGIN —— 语义稳定，不受 campaignId 改动影响；
+      ② campaignId == DAILY_CAMPAIGN_ID —— 旧口径兜底。
+    旧实现只认 campaignId=1，上游把签到活动换成 id=34 后 items 里再也找不到
+    「每日」，于是 daily=None → 卡片误报「未签」，且 id=34 被当成「其他活动」。
+    """
+    for x in items:
+        if x.get("type") == "USER_LOGIN":
+            return x
+    for x in items:
+        if x.get("campaignId") == DAILY_CAMPAIGN_ID:
+            return x
+    return None
+
+
+def _is_daily(item):
+    """判断某条目是否就是每日签到本身（用于「其他活动」排除，替代旧 campaignId!=1 硬比较）。"""
+    return item.get("type") == "USER_LOGIN" or item.get("campaignId") == DAILY_CAMPAIGN_ID
 
 
 def read_account(name, ent):
@@ -634,13 +693,13 @@ def read_account(name, ent):
         return empty
 
     items = _items(j)
-    daily = next((x for x in items if x.get("campaignId") == DAILY_CAMPAIGN_ID), None)
-    if daily is None:
-        daily = next((x for x in items if x.get("type") == "USER_LOGIN"), None)
+    daily = _pick_daily(items)
 
     claimable = [x for x in items if x.get("claimable")]
     daily_claimable = bool(daily and daily.get("claimable"))
-    amount = (daily or {}).get("benefitAmount") or 1000
+    # 金额/单位一律取接口值；上游没给时按 0 处理并让前端不显示「+N 积分/天」，
+    # 绝不回退到写死的 1000（否则又回到「上游一改、看板照旧」的老问题）。
+    amount = (daily or {}).get("benefitAmount")
     unit = (daily or {}).get("benefitUnit") or "CREDIT"
     pending = (daily or {}).get("pendingTotalAmount")
     if pending is None:
@@ -680,7 +739,7 @@ def read_account(name, ent):
         "expired": exp,
         "other_campaigns": [{"id": x.get("campaignId"), "type": x.get("type"),
                              "amount": x.get("benefitAmount")} for x in items
-                            if x.get("campaignId") != DAILY_CAMPAIGN_ID][:5],
+                            if not _is_daily(x)][:5],
         "account_id": ent.get("account_id"),
         "permanent": _is_permanent(ent),
     }
@@ -726,15 +785,14 @@ def run_task(name, ent, task_key):
     if st != 200:
         return {"ok": False, "msg": "福利列表查询失败（HTTP %s）：%s" % (st, str(j)[:120])}
     items = _items(j)
-    daily = next((x for x in items if x.get("campaignId") == DAILY_CAMPAIGN_ID), None) or \
-        next((x for x in items if x.get("type") == "USER_LOGIN"), None)
+    daily = _pick_daily(items)
     if not daily:
-        return {"ok": False, "msg": "未找到「每日签到」活动（接口返回中无 campaignId=1）"}
+        return {"ok": False, "msg": "未找到「每日签到」活动（接口返回中无 type=USER_LOGIN 条目）"}
     if not daily.get("claimable"):
         return {"ok": True, "msg": "今日已领取（状态 %s），明天再来" % (daily.get("status") or "已领"),
                 "state": "already"}
 
-    cid = daily.get("campaignId") or DAILY_CAMPAIGN_ID
+    cid = daily.get("campaignId")     # 上游当前活动 id（2026-12-21 实测=34，勿写死）
     st2, j2 = _req(ent, CLAIM_PATH, method="POST", body={"campaignId": cid, "channel": CHANNEL})
     code = (j2 or {}).get("code") if isinstance(j2, dict) else None
     if st2 == 200 and code == 0:
