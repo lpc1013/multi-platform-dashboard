@@ -6,7 +6,8 @@
   - JWT 解析与稳定身份（sub 优先，无 JWT 不误判过期）
   - save_cred 身份语义：同身份（换 cookie）沿用键名、不同身份开新卡
   - 签名头 / unique-uuid 指纹 / request_no 生成
-  - route_of：2026-10-22 反代下架后 tb:/chat-* 前缀失效，一律归一 codearts
+  - route_of：2026-10-22 反代下架后 tb:/chat-* 前缀失效（2026-12-22 起无前缀返回
+    None，由 relay 入口 400 提示加前缀）
   - chat_stream：SSE（event:/data: 双形状）→ OpenAI chunk 转换、
     thinking→reasoning_content（含 reasoning_content 字段）、usage/finish、
     error chunk 中文化、499 自动刷新重试、会话失效换新会话重试
@@ -196,9 +197,10 @@ class TestRouteOf(unittest.TestCase):
             self.assertFalse(ox.tabbit_model(m), m)
 
     def test_tb_prefix_no_longer_routes_to_tabbit(self):
-        # 兜底仍是 codearts（route_of 不做拦截），真正的拒绝发生在 relay 入口
-        self.assertEqual(ox.route_of("tb:Default"), "codearts")
-        self.assertEqual(ox.route_of("TB-Kimi-K3"), "codearts")
+        # 2026-12-22：CodeArts 不再当默认上游兜底——无前缀模型 route_of 返回 None，
+        # 由 relay 入口 400 model_prefix_required；tb: 不再归 codearts。
+        self.assertIsNone(ox.route_of("tb:Default"))
+        self.assertIsNone(ox.route_of("TB-Kimi-K3"))
 
     def test_no_tabbit_prefix_in_catalog(self):
         self.assertNotIn("tabbit", ox.MODEL_PREFIX)
@@ -209,8 +211,10 @@ class TestRouteOf(unittest.TestCase):
         self.assertEqual(ox.route_of("wb:auto"), "wbai")
         self.assertEqual(ox.route_of("WB-glm-5.3"), "wbai")
         self.assertEqual(ox.route_of("CA-glm-5.2"), "codearts")
-        self.assertEqual(ox.route_of("chat-max"), "codearts")
-        self.assertEqual(ox.route_of(""), "codearts")
+        # 无前缀不再兜底归 CodeArts（2026-12-22 用户定案）
+        self.assertIsNone(ox.route_of("chat-max"))
+        self.assertIsNone(ox.route_of(""))
+        self.assertIsNone(ox.route_of("glm-5.3"))
 
     def test_dsflash_unified_pool(self):
         # deepseek-v4.1-flash 收口到 DS-Flash 统一池（池里已无 tabbit 通道）
@@ -307,6 +311,39 @@ class TestChatStream(unittest.TestCase):
         chs = self._chunks(lines)
         text = "".join(c["choices"][0]["delta"].get("content", "") for c in chs)
         self.assertEqual(text, "<think>\n想想\n</think>\n\n你好")
+
+    def test_error_responses_are_closed(self):
+        """stream=True 的 499 旧响应与 >=400 错误响应必须 close（2026-12-22 资源泄漏回归）。"""
+        closed = {"499": 0, "400": 0}
+
+        class _Counting(_FakeResp):
+            def __init__(self, tag, **kw):
+                super().__init__([], **kw)
+                self._tag = tag
+
+            def close(self):
+                closed[self._tag] += 1
+
+        class _Flaky(_FakeRequests):
+            def __init__(self):
+                super().__init__(None)
+                self.n = 0
+
+            def post(self, url, **kw):
+                self.n += 1
+                self.calls.append(url)
+                return _Counting("499", status=499) if self.n == 1 \
+                    else _FakeResp(UPSTREAM)
+
+        tbt.requests = _Flaky()
+        with mock.patch.object(tbt, "_invalidate_sign_key"):
+            list(tbt.chat_stream(self.ent, dict(self.body)))
+        self.assertEqual(closed["499"], 1, "499 旧响应必须 close")
+
+        tbt.requests = _FakeRequests(_Counting("400", status=400))
+        with self.assertRaises(tbt.UpstreamError):
+            list(tbt.chat_stream(self.ent, dict(self.body)))
+        self.assertEqual(closed["400"], 1, ">=400 响应必须 close")
 
     def test_http_401_maps_to_503_actionable(self):
         tbt.requests = _FakeRequests(_FakeResp([], status=401))

@@ -238,13 +238,13 @@ POST http://127.0.0.1:8799/v1/chat/completions  # 流式透传 / 非流式聚合
 |---|---|---|
 | `ds-flash` / `deepseek-v4.1-flash` / `ds4.1-flash` | **DS-Flash 统一池** | 多平台 DeepSeek-V4.1-Flash 聚合：负载均衡 + 故障转移（见下节） |
 | `wb:xxx` / `WB-xxx` | WorkBuddy 国际版 | 如 `wb:auto`、`wb:gpt-6-astra`、`WB-glm-5.3`、`WB-ds4.1flash` |
-| `CA-xxx` | CodeArts | 如 `CA-GLM-5.2`；无前缀模型默认也走 CodeArts |
+| `CA-xxx` | CodeArts | 如 `CA-GLM-5.2`；**必须带平台前缀**（2026-12-22 起无前缀不再默认走 CodeArts） |
 | `OA-xxx` | OfficeACE（果办） | 仅存在于果办目录的模型；与 CodeArts 交集名仍归 CodeArts |
 | `QW-xxx` | 千问办公 | 如 `QW-deepseek-flash` |
 | `RX-xxx` | 商汤小浣熊 | DS 行名带快照日期，运行时按账号目录解析 |
 | `LX-xxx` | WPS 灵犀 | 运行时按账号目录解析 |
 | `TB-xxx` / `tb:xxx` | ❌ 不路由 | Tabbit 已移出反代池，直接 400 `tabbit_not_proxied` |
-| 其余 / 空（除 ds-flash 系列） | CodeArts | 默认上游 |
+| 其余 / 空（除 ds-flash 系列） | ❌ 不路由 | 无前缀直接 400 `model_prefix_required`，提示加前缀 |
 
 > 注意：`deepseek-v4.1-flash` 现在**直接路由到 DS-Flash 统一池**（不再单独走 CodeArts），
 > 由统一池在 CodeArts / WB国际版 / 果办 / 千问办公 之间分发；这样不论哪个客户端写 `deepseek-v4.1-flash`

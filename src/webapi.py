@@ -77,6 +77,23 @@ except Exception as _e:
     print("⚠ 未加载 oauth 模块，网页授权（手机号）登录将不可用：%s" % _e)
 
 
+def _s(v, default=""):
+    """请求体字段的安全字符串取值（2026-12-22 加固）。
+
+    路由层大量使用 `_s(body.get("x"))` —— 若客户端传了非字符串
+    （数字 / bool / list），`.strip()` 会抛 AttributeError → 500 且把内部异常
+    串吐给调用方。前端只会传字符串，但本服务端口对任意本机脚本/客户端开放，
+    属于真实的输入健壮性缺口。此处统一：None/空 → default；其余 str() 后 strip。
+    对 dict/list 也能安全兜底（不抛异常），交由各路由的业务校验给出 4xx 提示。
+    """
+    if not v:
+        return default
+    try:
+        return str(v).strip()
+    except Exception:
+        return default
+
+
 def _allowed_hosts():
     return ("127.0.0.1:%d" % PORT, "localhost:%d" % PORT)
 
@@ -261,8 +278,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         #   CA-<model> CodeArts / OA-<model> 果办 / WB-<model> WB国际 /
         #   QW-<model> 千问办公；ds-flash 仍是跨平台聚合池。
         # Tabbit 2026-12-01 起不接入反代池（用户定案），目录里不再出现 TB- 前缀。
-        # 旧裸名（deepseek-v4.1-flash、wb:glm-5.2）后端继续接受，但目录不再并列，
-        # 免得客户端面对两套名字不知道哪个该用。
+        # 2026-12-22 用户定案：无前缀的裸模型名不再默认走 CodeArts（relay 直接
+        # 400 model_prefix_required 提示加前缀）；仅 ds-flash 系列与 `wb:` 旧写法
+        # 仍可用。目录只列带前缀的新命名，避免两套名字并存。
         import openai_proxy as ox
         if not ox.gate(self):
             return
@@ -716,8 +734,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _r_api_proxy_account_toggle(self, body):
         """账号级反代开关（2026-12-21）：勾选/取消勾选某账号是否参与反代。
         body: {provider, name, enabled(bool)} → {provider, name, enabled}"""
-        pid = str(body.get("provider") or "").strip()
-        name = str(body.get("name") or "").strip()
+        pid = _s(body.get("provider"))
+        name = _s(body.get("name"))
         if not pid or not name:
             self._send(400, {"error": "缺少 provider 或 name"})
             return
@@ -734,7 +752,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ox.set_account_disabled(key, name, not enabled)
             self._send(200, {"provider": pid, "name": name, "enabled": enabled})
         except Exception as e:
-            self._send(500, {"error": str(e)[:160]})
+            self._send(500, {"error": sanitize_client_message(500, str(e))[:160]})
+
+    def _r_api_proxy_fallback_depth(self, body=None):
+        """DS-Flash 池「分级回退深度」读写（2026-12-22 用户要求）。
+        GET 无 body → {fallback_depth, meaning}；POST {depth:int}
+          · 0 = 不限（尽量用完池里所有优先档）
+          · 1 = 只用第一档（第一档故障 → 交给 relay 退避重连，不降档）
+          · 2 = 最多降到第二档（第一档故障时自动顺延）
+          · 3 = 最多降到第三档（默认）
+        说明：档 = (免费层 / 到期升序) 分组；档序每轮实时重算，冷却到期自动回到第一档。"""
+        import openai_proxy as ox
+        try:
+            if body is not None and "depth" in body:
+                try:
+                    v = ox.set_dsflash_fallback_depth(body.get("depth"))
+                except ValueError as ve:
+                    self._send(400, {"error": str(ve)})
+                    return
+                self._send(200, {"fallback_depth": v, "ok": True})
+                return
+            self._send(200, {"fallback_depth": ox.dsflash_fallback_depth(),
+                             "meaning": "0=不限 / 1=只用第一档 / 2=最多两档 / 3=最多三档"})
+        except Exception as e:
+            self._send(500, {"error": sanitize_client_message(500, str(e))[:160]})
 
     def _r_api_wbai_limits(self):
         """国际版限流实时态（面板用，2026-10-20）：
@@ -834,6 +875,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(ln) or b"{}")
         except Exception:
             body = {}
+        # 2026-12-22 加固：所有路由都按 dict 处理 body（body.get），但 JSON 合法时
+        # 也可能是 list/str/number/null —— 例如 -d '[1,2]' 会一路 AttributeError
+        # 变成 HTTP 500 并把内部异常串吐给客户端。非对象一律视作空对象（语义
+        # 等价于「没传字段」），由各路由自身的必填校验给出准确的 4xx 提示。
+        if not isinstance(body, dict):
+            body = {}
         fn = _POST_ROUTES.get(p)
         if fn is None:
             self._send(404, {"error": "not found"})
@@ -898,7 +945,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not wblogin:
             self._send(200, {"ok": False, "msg": "后端未加载 workbuddy_login"})
         else:
-            phone = (body.get("phone") or "").strip()
+            phone = _s(body.get("phone"))
             if not phone:
                 self._send(200, {"ok": False, "msg": "手机号不能为空"})
             else:
@@ -912,8 +959,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not wblogin:
             self._send(200, {"ok": False, "msg": "后端未加载 workbuddy_login"})
         else:
-            phone = (body.get("phone") or "").strip()
-            code = (body.get("code") or "").strip()
+            phone = _s(body.get("phone"))
+            code = _s(body.get("code"))
             if not phone or not code:
                 self._send(200, {"ok": False, "msg": "手机号与验证码都不能为空"})
             else:
@@ -974,19 +1021,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # ── MiniMax / DuMate：粘贴 token / cookie 直接落盘 ──
     def _r_api_account_add(self, body):
         platform = body.get("platform")
-        name = (body.get("name") or "").strip()
+        name = _s(body.get("name"))
         if platform == "minimax":
-            token = (body.get("token") or "").strip()
+            token = _s(body.get("token"))
             if not token:
                 self._send(200, {"ok": False, "msg": "MINIMAX_TOKEN 不能为空"})
             else:
                 use = _save_cred("minimax",
                                  {"access_token": token,
-                                  "user_id": (body.get("user_id") or "").strip()}, name)
+                                  "user_id": _s(body.get("user_id"))}, name)
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "baidu_dumate":
-            cookie = (body.get("cookie") or "").strip()
+            cookie = _s(body.get("cookie"))
             if not cookie:
                 self._send(200, {"ok": False, "msg": "DuMate Cookie 不能为空"})
             else:
@@ -996,7 +1043,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "lingxi":
-            sid = (body.get("wps_sid") or "").strip()
+            sid = _s(body.get("wps_sid"))
             if not sid:
                 self._send(200, {"ok": False, "msg": "wps_sid 不能为空"})
             else:
@@ -1006,51 +1053,51 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "trae":
-            tok = (body.get("token") or "").strip()
+            tok = _s(body.get("token"))
             if not tok:
                 self._send(200, {"ok": False, "msg": "Trae token 不能为空"})
             else:
                 use = _save_cred("trae",
                                  {"token": tok,
-                                  "device_id": (body.get("device_id") or "").strip(),
-                                  "user_id": (body.get("user_id") or "").strip(),
-                                  "region": (body.get("region") or "CN").strip()}, name)
+                                  "device_id": _s(body.get("device_id")),
+                                  "user_id": _s(body.get("user_id")),
+                                  "region": _s(body.get("region"), "CN")}, name)
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "qoder":
-            tok = (body.get("token") or "").strip()
+            tok = _s(body.get("token"))
             if not tok:
                 self._send(200, {"ok": False, "msg": "Qoder token 不能为空"})
             else:
                 use = _save_cred("qoder",
                                  {"token": tok,
-                                  "refresh_token": (body.get("refresh_token") or "").strip(),
-                                  "expires_at": (body.get("expires_at") or "").strip(),
-                                  "user_id": (body.get("user_id") or "").strip(),
-                                  "phone": (body.get("phone") or "").strip()}, name)
+                                  "refresh_token": _s(body.get("refresh_token")),
+                                  "expires_at": _s(body.get("expires_at")),
+                                  "user_id": _s(body.get("user_id")),
+                                  "phone": _s(body.get("phone"))}, name)
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "zcode":
-            tok = (body.get("token") or "").strip()
+            tok = _s(body.get("token"))
             if not tok:
                 self._send(200, {"ok": False, "msg": "ZCode token 不能为空"})
             else:
                 use = _save_cred("zcode",
                                  {"token": tok,
-                                  "secret": (body.get("secret") or "").strip(),
-                                  "user_id": (body.get("user_id") or "").strip(),
-                                  "phone": (body.get("phone") or "").strip()}, name)
+                                  "secret": _s(body.get("secret")),
+                                  "user_id": _s(body.get("user_id")),
+                                  "phone": _s(body.get("phone"))}, name)
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "qwenwork":
-            tok = (body.get("token") or "").strip()
+            tok = _s(body.get("token"))
             if not tok:
                 self._send(200, {"ok": False, "msg": "千问办公 token 不能为空"})
             else:
                 # 从 JWT 里补齐身份与到期时间，避免手填遗漏导致额度页显示不全
-                uid = (body.get("user_id") or "").strip()
-                email = (body.get("email") or "").strip()
-                exp_iso = (body.get("expires_at") or "").strip()
+                uid = _s(body.get("user_id"))
+                email = _s(body.get("email"))
+                exp_iso = _s(body.get("expires_at"))
                 try:
                     import base64 as _b64
                     import datetime as _dt
@@ -1066,7 +1113,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     pass
                 use = _save_cred("qwenwork",
                                  {"token": tok,
-                                  "refresh_token": (body.get("refresh_token") or "").strip(),
+                                  "refresh_token": _s(body.get("refresh_token")),
                                   "expires_at": exp_iso,
                                   "user_id": uid,
                                   "email": email,
@@ -1076,15 +1123,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "tabbit":
-            ck = (body.get("cookie") or "").strip()
+            ck = _s(body.get("cookie"))
             if not ck:
                 self._send(200, {"ok": False, "msg": "Tabbit Cookie 不能为空"})
             else:
                 # 身份取 JWT 的 sub（登录态主键，跨登录会话稳定）。取不到会让
                 # cred_store 退化为整串 cookie 指纹，而 cookie 每次登录都变 →
                 # 每次重新导入都多一张重复卡，所以正常路径必须拿到 sub。
-                base = (body.get("base") or "").strip() or "https://web.tabbit.com"
-                uid = (body.get("user_id") or "").strip()
+                base = _s(body.get("base")) or "https://web.tabbit.com"
+                uid = _s(body.get("user_id"))
                 if not uid:
                     try:
                         import platforms.tabbit as _tbb
@@ -1098,40 +1145,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "officeace":
-            ak = (body.get("ak") or "").strip()
-            sk = (body.get("sk") or "").strip()
-            sts = (body.get("sts_token") or "").strip()
+            ak = _s(body.get("ak"))
+            sk = _s(body.get("sk"))
+            sts = _s(body.get("sts_token"))
             if not (ak and sk and sts):
                 self._send(200, {"ok": False, "msg": "OfficeACE 需要 AK / SK / STS 三项都填"})
             else:
                 use = _save_cred("officeace",
                                  {"ak": ak, "sk": sk, "sts_token": sts,
-                                  "project_id": (body.get("project_id") or "").strip(),
-                                  "expires_at": (body.get("expires_at") or "").strip()}, name)
+                                  "project_id": _s(body.get("project_id")),
+                                  "expires_at": _s(body.get("expires_at"))}, name)
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
         elif platform == "codearts":
-            cookie = (body.get("cookie") or "").strip()
-            tok = (body.get("token") or "").strip()
+            cookie = _s(body.get("cookie"))
+            tok = _s(body.get("token"))
             if not (cookie or tok):
                 self._send(200, {"ok": False, "msg": "CodeArts 需要 Cookie 或 token"})
             else:
                 use = _save_cred("codearts",
                                  {"cookie": cookie, "token": tok,
-                                  "device_id": (body.get("device_id") or "").strip()}, name)
+                                  "device_id": _s(body.get("device_id"))}, name)
                 _invalidate_state()
                 self._send(200, {"ok": True, "msg": "已保存 %s" % use, "name": use})
 
         elif platform == "raccoon":
             # 商汤小浣熊：手机号+密码登录换网页会话 JWT（也兼容直接粘贴 token）。
-            tok = (body.get("token") or "").strip()
-            phone = (body.get("phone") or "").strip()
-            password = (body.get("password") or "").strip()
+            tok = _s(body.get("token"))
+            phone = _s(body.get("phone"))
+            password = _s(body.get("password"))
             rec = {"phone": phone, "password": password,
-                   "nation_code": (body.get("nation_code") or "86").strip() or "86"}
+                   "nation_code": _s(body.get("nation_code"), "86") or "86"}
             if tok:
                 rec["token"] = tok
-                rec["refresh_token"] = (body.get("refresh_token") or "").strip()
+                rec["refresh_token"] = _s(body.get("refresh_token"))
                 import platforms.raccoon as _rcn
                 _uid = _rcn._jwt_uid(tok)
                 if _uid:
@@ -1167,7 +1214,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              "msg": "已登录并保存 %s" % use, "name": use})
 
         elif platform == "doubao":
-            cookie = (body.get("cookie") or "").strip()
+            cookie = _s(body.get("cookie"))
             if not cookie:
                 self._send(200, {"ok": False, "msg": "豆包 Cookie 不能为空"})
             else:
@@ -1178,7 +1225,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                            "请粘贴豆包网页版（www.doubao.com）登录后的完整 Cookie"})
                 else:
                     rec = {"cookie": cookie,
-                           "campaign_group_code": (body.get("campaign_group_code") or "").strip()}
+                           "campaign_group_code": _s(body.get("campaign_group_code"))}
                     # 稳定身份回填：uid_tt/odin_tt 进 user_id，否则身份退化为整串
                     # cookie，换登录态再粘一次就重复建卡
                     ensure_identity("doubao", rec)
@@ -1192,7 +1239,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # ── 删除账号凭据 ──
     def _r_api_account_remove(self, body):
         platform = body.get("platform")
-        name = (body.get("name") or "").strip()
+        name = _s(body.get("name"))
         _del_msg = ""
         if platform == "workbuddy":
             # 与 save_cred 写侧共用文件锁：无锁读改写会覆盖并发保存的新凭据
@@ -1206,7 +1253,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     removed = False
         elif platform == "codearts":
             # 墓碑删除：凭据文件条目 + 客户端 vscdb 复活一并抑制（2026-10-09）
-            key = (body.get("key") or "").strip()
+            key = _s(body.get("key"))
             import importlib as _il
             try:
                 _ca = _il.import_module("platforms.codearts")
@@ -1216,7 +1263,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif platform == "officeace":
             # 墓碑删除：凭据文件条目 + 客户端会话复活一并抑制（客户端 SQLite 每次
             # load 都会合并进来，不记墓碑＝删了又回来）
-            key = (body.get("key") or "").strip()
+            key = _s(body.get("key"))
             import importlib as _il
             try:
                 _oa = _il.import_module("platforms.officeace")
@@ -1224,7 +1271,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception as _e:
                 removed, _del_msg = False, "删除异常：%s" % str(_e)[:80]
         elif platform in CRED_FILES:
-            key = (body.get("key") or "").strip()
+            key = _s(body.get("key"))
             removed = _cred_store_remove(CRED_FILES[platform], key) if key else False
             if not removed:
                 removed = _cred_store_remove(CRED_FILES[platform], name)
@@ -1250,8 +1297,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # ── 修改账号备注名（只改本机显示名，不动凭据内容/平台账号） ──
     def _r_api_account_rename(self, body):
         platform = body.get("platform")
-        name = (body.get("name") or "").strip()
-        new_name = (body.get("new_name") or "").strip()
+        name = _s(body.get("name"))
+        new_name = _s(body.get("new_name"))
         if not new_name:
             self._send(200, {"ok": False, "msg": "备注名不能为空"})
         elif "\n" in new_name or len(new_name) > 40:
@@ -1280,7 +1327,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, {"ok": done[0], "msg": done[1]})
         elif platform in CRED_FILES:
             path = CRED_FILES[platform]
-            old_key = (body.get("key") or "").strip() or name
+            old_key = _s(body.get("key")) or name
             with cred_store.locked(path):
                 data = _read_json(path, {})
                 if not isinstance(data, dict) or old_key not in data:
@@ -1305,7 +1352,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # ── 本地客户端导入：直接读取已登录的桌面端凭据（推荐路径） ──
     def _r_api_account_import_local(self, body):
         platform = body.get("platform")
-        name = (body.get("name") or "").strip()
+        name = _s(body.get("name"))
         if platform not in LOCAL_IMPORT_PLATFORMS:
             self._send(200, {"ok": False, "msg": "该平台暂不支持本地导入"})
         else:
@@ -1379,8 +1426,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # 这家走标准 OAuth 设备码：后端拿授权码 → 浏览器打开授权页 → 轮询取令牌。
     def _r_api_account_oauth_start(self, body):
         platform = body.get("platform")
-        name = (body.get("name") or "").strip()
-        sub = (body.get("sub") or "").strip() or None
+        name = _s(body.get("name"))
+        sub = _s(body.get("sub")) or None
         if not OAUTH_OK:
             self._send(200, {"ok": False, "msg": "后端未加载 oauth 模块"})
         elif platform not in _OAUTH_PROVIDERS:
@@ -1404,8 +1451,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # （网页的「获取验证码」有腾讯滑块风控，所以发码动作放在真人可见的窗口里完成）
     def _r_api_account_sms_start(self, body):
         platform = body.get("platform")
-        name = (body.get("name") or "").strip()
-        phone = (body.get("phone") or "").strip()
+        name = _s(body.get("name"))
+        phone = _s(body.get("phone"))
         if not OAUTH_OK:
             self._send(200, {"ok": False, "msg": "后端未加载 oauth 模块"})
         elif platform in ("baidu_dumate", "dumate"):
@@ -1432,7 +1479,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, out)
         elif platform == "zcode":
             # ZCode 短信直登：cli/init 流 + 弹窗代点（zai / bigmodel 双通道）
-            sub = (body.get("sub") or "zai").strip()
+            sub = _s(body.get("sub"), "zai")
             try:
                 ok, msg, view = _oauth_start_zcode(
                     phone, sub, lambda g: _oauth_save("zcode", name, g), name)
@@ -1505,8 +1552,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, out)
 
     def _r_api_account_sms_code(self, body):
-        jid = (body.get("job") or "").strip()
-        code = (body.get("code") or "").strip()
+        jid = _s(body.get("job"))
+        code = _s(body.get("code"))
         if not OAUTH_OK:
             self._send(200, {"ok": False, "msg": "后端未加载 oauth 模块"})
         else:
@@ -1548,7 +1595,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # ── 浏览器辅助登录（备用）：未安装桌面客户端时，用受控 Chromium 登录后抓凭据 ──
     def _r_api_account_browser_login(self, body):
         platform = body.get("platform")
-        name = (body.get("name") or "").strip()
+        name = _s(body.get("name"))
         if platform not in ("lingxi", "workbuddy_ai", "doubao"):
             self._send(200, {"ok": False, "msg": "该平台暂不支持浏览器登录"})
         elif not _has_playwright():
@@ -1573,13 +1620,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              "result": job["result"], "name": job["name"],
                              "platform": job["platform"]})
 
-    # ── 商汤小浣熊：手动签到（用已存登录态打开领取页，用户自己拖滑块）──
-    # 领取最后一步是阿里云滑块，纯后端过不了；此处只注入 xhx_token 打开首页，
-    # 首页顶部有「领取积分」入口，用户手动完成即可。token 由适配器负责续期。
-    # auto=true：打开页面后自动点「领取积分」+ 拟人拖滑块（失败安静退回手动）。
-    def _r_api_raccoon_open_claim(self, body):
-        name = (body.get("name") or "").strip()
-        auto = bool(body.get("auto"))
+    # ── 商汤小浣熊：一键签到统一入口（2026-12-22 用户定案）──────────────
+    # 全看板凡要「拉起浏览器过阿里云滑块」的签到，全部走 /api/run（tasks 任务层
+    # 识别平台 browser_claim 后调 browser_login.claim_via_browser）；小浣熊不再
+    # 单独保留 open_claim / claim_status 接口（只有一条签到路径）。
+    # 下方保留对旧路由的兼容入口（前端已不调用）：只有一条实现，避免两套漂移。
+    def _r_api_raccoon_open_claim_compat(self, body):
+        """[兼容] 旧 /api/raccoon/open_claim → 委托统一 /api/run 通道（同一实现）。"""
+        name = _s(body.get("name"))
         if not _has_playwright():
             self._send(200, {"ok": False, "msg": "缺少依赖 playwright，无法拉起浏览器。"
                                                  "请在看板所用 Python 下执行： pip install playwright "
@@ -1592,55 +1640,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send(200, {"ok": False, "msg": "未配置小浣熊账号"})
                 return
             if name and name in accs:
-                ent = accs[name]
+                pass
             elif len(accs) == 1:
-                name, ent = next(iter(accs.items()))
+                name = next(iter(accs.keys()))
             else:
                 self._send(200, {"ok": False, "msg": "请指定要签到的账号名"})
-                return
-            # 先确保 access 有效（过期则用 refresh/密码自动续期），拿最新 token 注入 cookie
-            try:
-                _rcn.ensure_token(ent, name=name)
-            except Exception:
-                pass
-            tok = str(ent.get("token") or "").strip()
-            if not tok:
-                self._send(200, {"ok": False, "msg": "该账号无可用登录态，请先重新登录后再试"})
                 return
         except Exception as e:
             self._send(200, {"ok": False, "msg": "读取账号失败：%s" % str(e)[:120]})
             return
-        # 浏览器窗口需保持打开，放到后台线程，避免阻塞本次 HTTP 请求
-        if auto:
-            jid = _new_claim_job("raccoon", name)
-            threading.Thread(target=_run_claim_job, args=(jid, "raccoon", name, {"xhx_token": tok}),
-                             daemon=True).start()
-            self._send(200, {"ok": True, "job": jid,
-                             "msg": "已启动小浣熊一键签到（账户：%s）：自动点「领取积分」→ 拟人拖滑块 → 校验；浏览器窗口保持打开，失败可在窗口里手动拖。" % name})
-            return
-        def _bg():
-            try:
-                import browser_login as blmod
-                blmod.manual_browser_claim("raccoon", {"xhx_token": tok},
-                                           progress=lambda s, t: log("[raccoon] %s: %s" % (s, t)))
-            except Exception as e:
-                log("[raccoon] 手动签到拉浏览器异常：%s" % str(e)[:160])
-        threading.Thread(target=_bg, daemon=True).start()
-        self._send(200, {"ok": True,
-                         "msg": "已拉起浏览器打开小浣熊领取页（账户：%s）。首页顶部点「领取积分」→ 拖动滑块 → 完成；签到窗口保持打开，签完关闭即可。" % name})
+        res = run_tasks("raccoon", [name], ("checkin",))
+        rs = (res.get("results") or [{}])[0]
+        st = ((rs.get("steps") or [{}])[0]) or {}
+        self._send(200, {"ok": bool(res.get("ok")), "job": "",
+                         "msg": (st.get("msg") or res.get("error") or "完成"),
+                         "result": st.get("msg") or res.get("error") or "完成"})
 
-    def _r_api_raccoon_claim_status(self):
-        """小浣熊一键签到作业状态：?job=claimN。与 browser_login_status 同构。"""
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        jid = (q.get("job") or [""])[0]
-        job = CLAIM_JOBS.get(jid)
-        if not job:
-            self._send(404, {"error": "job not found"})
-        else:
-            self._send(200, {"job": jid, "status": job["status"], "text": job["text"],
-                             "finished": job["finished"], "ok": job["ok"],
-                             "result": job["result"], "name": job["name"],
-                             "platform": job["platform"]})
+    def _r_api_raccoon_claim_status_compat(self):
+        """[兼容] 旧 /api/raccoon/claim_status：统一通道不再有独立作业 → 404。"""
+        self._send(404, {"error": "job not found"})
 
 
 # ── 路由表（2026-10-13 路由表化：elif 巨链 → 显式分发表）─────────────────
@@ -1657,12 +1675,13 @@ _GET_ROUTES = {
     "/v1/models": Handler._r_v1_models,
     "/api/proxy_usage": Handler._r_api_proxy_usage,
     "/api/proxy_info": Handler._r_api_proxy_info,
+    "/api/proxy_fallback_depth": Handler._r_api_proxy_fallback_depth,
     "/api/pool_quota": Handler._r_api_pool_quota,
     "/api/wbai_limits": Handler._r_api_wbai_limits,
     "/api/progress": Handler._r_api_progress,
     "/api/log": Handler._r_api_log,
     "/api/account/browser_login_status": Handler._r_api_account_browser_login_status,
-    "/api/raccoon/claim_status": Handler._r_api_raccoon_claim_status,
+    "/api/raccoon/claim_status": Handler._r_api_raccoon_claim_status_compat,
     "/api/account/oauth_status": Handler._r_api_account_oauth_status,
     "/api/officeace/status": Handler._r_api_officeace_status,
     "/api/ping": Handler._r_api_ping,
@@ -1690,6 +1709,7 @@ _POST_ROUTES = {
     "/api/officeace/status": Handler._r_api_officeace_status_post,
     "/api/account/browser_login": Handler._r_api_account_browser_login,
     "/api/account/browser_login_status": Handler._r_api_account_browser_login_status_post,
-    "/api/raccoon/open_claim": Handler._r_api_raccoon_open_claim,
+    "/api/raccoon/open_claim": Handler._r_api_raccoon_open_claim_compat,
     "/api/proxy_account_toggle": Handler._r_api_proxy_account_toggle,
+    "/api/proxy_fallback_depth": Handler._r_api_proxy_fallback_depth,
 }

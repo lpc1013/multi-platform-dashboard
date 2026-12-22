@@ -1417,6 +1417,33 @@ def chat_stream(ent, openai_body):
                       timeout=(15, 600), verify=False, stream=True,
                       proxies={"http": None, "https": None})
     if r.status_code >= 400:
-        raise RuntimeError("chat HTTP %s %s" % (r.status_code, r.text[:200]))
+        # stream=True：错误体读完即 close，避免连接占用到 GC（2026-12-22 补）
+        try:
+            txt = r.text[:200]
+        except Exception:
+            txt = ""
+        try:
+            r.close()
+        except Exception:
+            pass
+        raise RuntimeError("chat HTTP %s %s" % (r.status_code, txt))
     r.encoding = "utf-8"      # 上游 SSE 不带 charset，防中文乱码（同 CodeArts 坑）
-    return r.iter_lines(decode_unicode=True)
+    it = r.iter_lines(decode_unicode=True)
+
+    def _closing():
+        # 包一层：流耗尽/被 close（换号、客户端断连、异常）时立即关闭 Response，
+        # 否则裸 iter_lines 的 Response 无引用者负责 close，只能等 GC 回收 ——
+        # 600s 读超时窗口内会一直占着连接池槽位（CodeArts 同款坑，2026-12-22 修）。
+        try:
+            for ln in it:
+                yield ln
+        finally:
+            try:
+                it.close()
+            except Exception:
+                pass
+            try:
+                r.close()
+            except Exception:
+                pass
+    return _closing()

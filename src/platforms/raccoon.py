@@ -786,6 +786,72 @@ def run_task(name, ent, task_key):
             "flag": "MANUAL_REQUIRED"}
 
 
+def _browser_claim_tokens(ent, name=""):
+    """取「一键签到」注入浏览器用的 cookie：先确保 token 有效（refresh/密码重登），
+    返回 {"xhx_token": tok} 或 None（无可用登录态）。2026-12-22 从 webapi 的
+    _r_api_raccoon_open_claim 迁入适配器，统一走 tasks 的浏览器签到通道。"""
+    try:
+        ensure_token(ent, name=name)
+    except Exception:
+        pass
+    tok = str(ent.get("token") or "").strip()
+    return {"xhx_token": tok} if tok else None
+
+
+def _already_signed_today(ent):
+    """今日是否已签到（只读、不落盘）。
+
+    与 read_account 同一判据：daily_point_claim.status == "claimed"（以
+    business_date_timestamp 的 CST 日期 == 今天为准，跨天不会误判）
+    或今日流水里有 positive daily_grant。
+    setting 调用本身无副作用，不会触发领取。
+    返回 (bool, reason)；reason 仅用于日志/调试。
+    """
+    setting, _serr = _setting(ent)
+    claim_state, _pts = _daily_claim_state(setting)
+    c = (setting or {}).get("daily_point_claim") if isinstance(setting, dict) else None
+    bdt = c.get("business_date_timestamp") if isinstance(c, dict) else None
+    day_ok = True
+    if bdt:
+        try:
+            day_ok = (_parse_ts_day(bdt) == _today_cst())
+        except Exception:
+            day_ok = True
+    if claim_state == "claimed" and day_ok:
+        return True, "daily_point_claim=claimed"
+    try:
+        if _today_grant_points(_income_bills(ent)) > 0:
+            return True, "today daily_grant > 0"
+    except Exception:
+        pass
+    return False, "not signed today (state=%s)" % (claim_state or "?")
+
+
+def browser_claim(name, ent, progress=None):
+    """「一键签到」= 拉起浏览器自动过阿里云滑块（统一入口；只有这一条签到路径）。
+
+    返回 (ok, msg)；与 run_task 的契约一致。滑块/依赖/登录态问题全部返回
+    结构化 (False, 原因)，由任务层如实上报。
+
+    2026-12-22：今日已签到 → 直接返回（不拉起浏览器窗口）；只有未签到才弹页面。
+    """
+    tokens = _browser_claim_tokens(ent, name=name)
+    if not tokens:
+        return False, "该账号无可用登录态，请先重新登录后再试"
+    try:
+        signed, _why = _already_signed_today(ent)
+    except Exception:
+        signed = False   # 探测失败不挡路：照常拉起浏览器（宁可多弹一次）
+    if signed:
+        return True, "今日已签到，无需重复签到（未弹出浏览器窗口）"
+    try:
+        import browser_login as blmod
+    except Exception as e:
+        return False, "浏览器签到模块不可用：%s" % str(e)[:120]
+    ok, msg, _url = blmod.claim_via_browser("raccoon", tokens, progress=progress)
+    return bool(ok), msg
+
+
 # ───────────────────────── 模型目录 / 聊天 ─────────────────────────
 #: 目录拉取失败时的静态兜底（来自上游 model_catalog 实测结构；sn- 系= SenseNova）
 _FALLBACK_MODELS = ["sn-sensenova-6-8-flash", "sn-sensenova-6-8-flash-lite",

@@ -910,11 +910,17 @@ def _api(host, token, params, path, method="GET", body=None, timeout=30, auth_mo
         r = requests.Request(method.upper(), host + path, params=sp,
                               headers=headers, data=body_str or None).prepare()
         s = requests.Session()
-        resp = s.send(r, timeout=timeout, verify=False)
-        try:
-            return resp.status_code, resp.json()
-        except Exception:
-            return resp.status_code, {"raw": resp.text[:300]}
+        try:                    # 用完即关（2026-12-22 修：原来未 close，连接池靠 GC）
+            resp = s.send(r, timeout=timeout, verify=False)
+            try:
+                return resp.status_code, resp.json()
+            except Exception:
+                return resp.status_code, {"raw": resp.text[:300]}
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
     except Exception as e:
         return 0, {"error": str(e)}
 

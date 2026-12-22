@@ -100,5 +100,31 @@ class TestReadAccountCleanError(unittest.TestCase):
         self.assertNotIn("10054", res["error"])
 
 
+class TestChatStreamErrorCloses(unittest.TestCase):
+    """stream=True 的 >=400 错误响应必须 close（2026-12-22 资源泄漏回归）。"""
+
+    def test_http_error_closes_response(self):
+        closed = {"n": 0}
+
+        class _R:
+            status_code = 403
+            text = "forbidden"
+            encoding = "utf-8"
+
+            def close(self):
+                closed["n"] += 1
+
+            def iter_lines(self, **k):
+                yield ""
+
+        with mock.patch.object(po, "gw_credentials",
+                               return_value=("h", "k", "s")), \
+                mock.patch.object(po, "_gw_headers", return_value={}), \
+                mock.patch.object(po.requests, "post", return_value=_R()):
+            with self.assertRaises(RuntimeError):
+                list(po.chat_stream({"ak": "a"}, {"messages": []}))
+        self.assertEqual(closed["n"], 1, "HTTP 错误响应必须 close")
+
+
 if __name__ == "__main__":
     unittest.main()

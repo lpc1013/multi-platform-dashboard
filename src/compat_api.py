@@ -733,7 +733,9 @@ def _run(handler, body, sink_cls, to_chat):
             "message": "请求体解析失败：%s" % str(e)[:160],
             "type": "invalid_request_error"}}))
         return
-    model = str(body.get("model") or chat.get("model") or "ds-flash")
+    # 2026-12-22：缺 model 时不再默认 ds-flash，保持空串交给 relay——
+    # 无前缀 model 统一 400 提示加前缀（CodeArts 不再是默认上游兜底）。
+    model = str(body.get("model") or chat.get("model") or "")
     chat["model"] = model
     sink = sink_cls(handler, model, body, prompt_chars)
     try:

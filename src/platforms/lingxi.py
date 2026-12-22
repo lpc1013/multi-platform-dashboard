@@ -531,6 +531,138 @@ def _norm_tool_choice(tc):
     return None
 
 
+def _infer_schema_type(node):
+    """无 `type` 的 schema 推一个上游认的 type（2026-12-22 实测：缺 type 直接 AIError）。"""
+    if not isinstance(node, dict):
+        return "string"
+    if "properties" in node or "additionalProperties" in node:
+        return "object"
+    if "items" in node:
+        return "array"
+    if "enum" in node and isinstance(node.get("enum"), list) and node["enum"]:
+        first = next((e for e in node["enum"] if e is not None), None)
+        if isinstance(first, bool):
+            return "boolean"
+        if isinstance(first, (int, float)):
+            return "number"
+        return "string"
+    return "string"
+
+
+def _schema_rank(node):
+    """anyOf/oneOf 只能留一支（上游不认组合）：优先对象（带 properties，信息量最大）。"""
+    if not isinstance(node, dict):
+        return 0
+    if node.get("type") == "object" or "properties" in node:
+        return 3
+    if node.get("type") == "array" or "items" in node:
+        return 2
+    return 1
+
+
+def _flatten_schema(node, depth=0, seen=None):
+    """把 JSON Schema 压成灵犀 agent-runtime 认的**朴素形状**（2026-12-22 实测，勿删注释）。
+
+    上游的 schema 转换器只认最朴素的 JSON Schema；以下关键字会让首帧直接回
+    `HTTP 200 + {"code":"AIError","message":"AI服务异常"}`（不扣费，不给原因）：
+      · `anyOf` / `oneOf` / `allOf` / `const` / `$ref`
+      · 某个 schema 节点缺 `type`（只有 description、只有 enum、空 {}）
+    （实测：带 anyOf 的 schema → AIError；把 anyOf 压成单支后立刻 Success。）
+    真实客户端（WorkBuddy / ZCode / MCP 工具）的 schema 大量带 anyOf/$ref/const，
+    这就是「一点积分没消耗就 AIError 冷却」的根因。
+
+    压平规则（尽量保信息、宁可放宽类型）：
+      · `anyOf`/`oneOf` → 过滤 null 支后取 `_schema_rank` 最高的一支递归压平；
+      · `allOf` → 合并为一个对象（properties 合并、required 并集）；
+      · `$ref` → 若有 `$defs`/`definitions` 且能解析就内联，否则丢弃；
+      · `const` → 转 `enum:[值]`；`enum` 无 `type` → 推 type；
+      · `type` 为数组 → 取第一个非 null 值；`type` 缺失 → `_infer_schema_type` 推一个；
+      · `not`/`$defs`/`definitions` 等上游不认的关键字丢弃（带环路保护）。
+    """
+    if not isinstance(node, dict):
+        return {}
+    seen = seen if seen is not None else set()
+    if depth > 32:                       # 递归上限（防深嵌套打爆栈）
+        return {"type": "object", "properties": {}}
+    out = {}
+    defs = node.get("$defs") or node.get("definitions") or {}
+    # 组合类型 → 拆成单支
+    for key in ("anyOf", "oneOf"):
+        br = node.get(key)
+        if isinstance(br, list) and br:
+            cands = [b for b in br if isinstance(b, dict) and b.get("type") != "null"]
+            if not cands:
+                cands = [b for b in br if isinstance(b, dict)]
+            if cands:
+                pick = max(cands, key=_schema_rank)
+                merged = _flatten_schema(pick, depth + 1, seen)
+                # 保留同级其它约束（description 等），组合体自身属性退让给选中支
+                for k, v in node.items():
+                    if k not in ("anyOf", "oneOf", "allOf", "properties", "items", "type",
+                                 "$defs", "definitions", "$ref", "not", "additionalProperties"):
+                        merged.setdefault(k, v)
+                out.update(merged)
+                return out
+    if isinstance(node.get("allOf"), list) and node["allOf"]:
+        parts = [p for p in node["allOf"] if isinstance(p, dict)]
+        if parts:
+            merged = {}
+            for p in parts:
+                flat = _flatten_schema(p, depth + 1, seen)
+                for k, v in flat.items():
+                    if k == "properties" and isinstance(v, dict) and isinstance(merged.get("properties"), dict):
+                        merged["properties"].update(v)
+                    elif k == "required" and isinstance(v, list):
+                        merged["required"] = sorted(set((merged.get("required") or []) + v))
+                    else:
+                        merged[k] = v
+            for k, v in node.items():
+                if k not in ("allOf", "$defs", "definitions", "$ref", "not"):
+                    merged.setdefault(k, v)
+            out.update(merged)
+            return out
+    # 普通对象：逐字段递归
+    for k, v in node.items():
+        if k in ("$defs", "definitions", "not", "additionalProperties"):
+            continue
+        if k == "$ref":
+            ref = str(v or "")
+            name = ref.rsplit("/", 1)[-1] if "/" in ref else ref
+            target = defs.get(name) if isinstance(defs, dict) else None
+            if isinstance(target, dict) and ref not in seen:
+                out.update(_flatten_schema(target, depth + 1, seen | {ref}))
+            continue
+        if k == "const":
+            out["enum"] = [v]
+            continue
+        if k == "type":
+            if isinstance(v, list):
+                vals = [x for x in v if x != "null"]
+                out["type"] = vals[0] if vals else _infer_schema_type(node)
+            elif isinstance(v, str) and v == "null":
+                out["type"] = _infer_schema_type(node)
+            else:
+                out["type"] = v if isinstance(v, str) else _infer_schema_type(node)
+            continue
+        if k == "properties" and isinstance(v, dict):
+            out["properties"] = {pk: _flatten_schema(pv, depth + 1, seen) for pk, pv in v.items()}
+            continue
+        if k == "items":
+            out["items"] = _flatten_schema(v, depth + 1, seen)
+            continue
+        out[k] = v
+    # 缺 type 补齐（节点可能是 {}、{description}、{enum}）
+    if not out.get("type"):
+        out["type"] = _infer_schema_type(out)
+    # 对象节点必带 properties（上游要求对象含 properties；缺了同样 AIError）
+    if out.get("type") == "object" and not isinstance(out.get("properties"), dict):
+        out["properties"] = {}
+    if isinstance(out.get("properties"), dict):
+        for pk, pv in list(out["properties"].items()):
+            out["properties"][pk] = _flatten_schema(pv, depth + 1, seen)
+    return out
+
+
 def _sanitize_tools(tools):
     """把 OpenAI 工具定义清洗成**灵犀上游能吃**的形状（2026-12-21 实测，勿删注释）。
 
@@ -541,11 +673,16 @@ def _sanitize_tools(tools):
       ② function.parameters["properties"] 缺失或不是 dict（上游要求对象含 properties）；
       ③ 工具名重复（同名两个 → AIError；大小写不同不算重复）；
       ④ 工具名 / description 为空。
-    真实客户端（WorkBuddy 之类）生成的 schema 常见 ①②③，于是「动不动就冷却」
+      ⑤ **schema 关键字上游不认**（2026-12-22 从社区 + 实测补全）：
+         anyOf / oneOf / allOf / const / $ref，以及某个节点缺 `type`
+         （只有 description / 只有 enum / 空对象）→ 同样 AIError
+         （实测：带 anyOf 的 schema 回 AIError，压成单支后立刻 Success）。
+    真实客户端（WorkBuddy / ZCode / MCP 工具）生成的 schema 常见 ①②③⑤，于是「动不动就冷却」
     ——旧代码把这个 AIError 当成账号级错误冷却 60s，账号其实一直是好的。
 
     清洗策略（尽量保信息、只补齐不删工具）：
       · parameters 归一为 {"type":"object","properties":{...}}，缺失 properties 补 {}；
+      · 全部 properties / items 递归 `_flatten_schema` 压平（组合类型 → 单支，缺 type 补推）；
       · 重名工具 → 第 2 个起追加 `_2`/`_3`（函数名同步替换，保证模型调用名可对上）；
       · 无名/非 dict 工具丢弃；description 缺省补空串。
     返回 (清洗后 tools, 名字重映射 {旧名→[新名...]})，供历史 tool_calls 同步改名。"""
@@ -563,18 +700,24 @@ def _sanitize_tools(tools):
         seen[name] = seen.get(name, 0) + 1
         new_name = name if seen[name] == 1 else "%s_%d" % (name, seen[name])
         remap.setdefault(name, []).append(new_name)
-        # parameters 归一
+        # parameters 归一 + schema 压平
         p = fn.get("parameters")
         if not isinstance(p, dict):
             p = {}
         props = p.get("properties")
         if not isinstance(props, dict):
             props = {}
-        np = dict(p)
+        np = {k: v for k, v in p.items() if k not in ("properties", "anyOf", "oneOf", "allOf",
+                                                      "const", "$ref", "not", "$defs", "definitions")}
         np["type"] = "object"
-        np["properties"] = props
+        np["properties"] = {pk: _flatten_schema(pv, 1) for pk, pv in props.items()}
         if "required" in np and not isinstance(np.get("required"), list):
             np.pop("required", None)
+        if isinstance(np.get("required"), list):
+            # required 中不存在的字段会让上游拒（只保留 properties 里真有的）
+            np["required"] = [r for r in np["required"] if r in np["properties"]]
+            if not np["required"]:
+                np.pop("required", None)
         nfn = {"name": new_name, "parameters": np}
         if fn.get("description"):
             nfn["description"] = str(fn["description"])
@@ -663,6 +806,16 @@ def _classify(status, text):
     # 若归成 502 会被当成瞬时错误反复重试同一句（且可能冷却账号）。映射 400 让它透传。
     if "invalidargument" in low or "参数错误" in s or "invalid argument" in low:
         return 400, "灵犀请求参数错误（请求体形状不合法）：%s" % s[:120]
+    # 2026-12-22 实证：AIError / AI服务异常（HTTP 200 外壳 + code=AIError）是**请求级
+    # 拒绝**，不是账号问题 —— 实测验了 4 个账号 × 纯文本/合法工具/嵌套 schema/
+    # tool_calls 历史/多模态/10 万字系统提示/6 并发 全部 Success 且扣 1 智点；
+    # 线上 AIError 的余额前后不变（0 扣费），同一时刻 WB 国际版对同一批请求回
+    # `11140 request illegal`、果办回 429 —— 三个平台同批被拒，说明是请求体本身
+    # 不合法（上游不解释细节），不是某个号坏了。映射 400 + kind=request → 池层
+    # 不冷却账号、不换号（换号同一句仍会被拒），如实透传。旧代码把它归成
+    # `502 灵犀上游错误 200` → 按账号级处理 → 满池「冷却 15s」刷屏（287 次）。
+    if "aierror" in low or "ai服务异常" in s:
+        return 400, "灵犀请求被拒（AIError）：上游判定该请求体不合法（不扣费），请检查请求内容后重试：%s" % s[:120]
     if status in (401, 403):
         if any(k in low for k in ("unauthor", "登录", "凭据", "credential", "cookie", "sid")):
             return 401, "灵犀 wps_sid 已失效，请在客户端重新登录后导入：%s" % s[:120]
@@ -748,7 +901,7 @@ def chat_stream(ent, openai_body, name=""):
         # 换号重试同一句仍会 400，且绝不能冷却账号。带 kind=request 让池层直接透传。
         raise LingxiError(st, msg, kind=("request" if st == 400 else "account"))
 
-    yield from _iter_agent_sse(resp, model)
+    yield from _iter_agent_sse(resp, model, ent=ent, name=name)
 
 
 def _read_iter(resp):
@@ -763,7 +916,7 @@ def _read_iter(resp):
         yield b
 
 
-def _iter_agent_sse(resp, model):
+def _iter_agent_sse(resp, model, ent=None, name=""):
     """灵犀私有 SSE → OpenAI chat.completion.chunk。
     上游帧：{"code":"Success","usage":{...},"choices":[{"text","reasoning_content",
     "tool_calls","finish_reason"}]}；正文在 choices[].text（不是 delta.content），
@@ -822,9 +975,11 @@ def _iter_agent_sse(resp, model):
                     continue
                 code = str(j.get("code") or "")
                 if code and code not in ("Success", "success"):
-                    # 首帧即审核/AIError → 抛错让池层换号；已出内容后再出错则如实抛
+                    # 2026-12-22：首帧即 AIError（请求被拒）→ kind=request 直接透传 400，
+                    # 绝不冷却账号（实测 AIError 不扣智点、同句换号同样被拒）。
                     st, msg = _classify(200, "%s %s" % (code, j.get("message") or ""))
-                    raise LingxiError(st if st >= 400 else 400, msg)
+                    _k = ("request" if st == 400 else "account") if not meaningful else "account"
+                    raise LingxiError(st if st >= 400 else 400, msg, kind=_k)
                 u = j.get("usage")
                 if isinstance(u, dict) and (u.get("total_tokens") or 0) > 0:
                     final_usage = {"prompt_tokens": int(u.get("prompt_tokens") or 0),

@@ -274,11 +274,17 @@ def report_desktop_chat(s, conv_id, srv_mid):
     try:
         s2 = requests.Session()
         s2.trust_env = False  # 绕系统代理
-        r = s2.post(_WB_DESKTOP_BASE + "/v2/report", json=arr, headers=hdr,
-                    timeout=20, verify=False)
-        if r.status_code == 200:
-            return True, "桌面链已上报"
-        return False, "上报 HTTP %s" % r.status_code
+        try:
+            r = s2.post(_WB_DESKTOP_BASE + "/v2/report", json=arr, headers=hdr,
+                        timeout=20, verify=False)
+            if r.status_code == 200:
+                return True, "桌面链已上报"
+            return False, "上报 HTTP %s" % r.status_code
+        finally:
+            try:
+                s2.close()
+            except Exception:
+                pass
     except Exception as e:
         return False, "上报异常：%s" % str(e)[:60]
 

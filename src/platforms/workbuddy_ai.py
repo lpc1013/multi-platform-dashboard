@@ -304,6 +304,11 @@ def refresh(ent):
         return None, "HTTP%s %s" % (r.status_code, str(d.get("msg") or r.text)[:80])
     except Exception as e:
         return None, str(e)[:80]
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
 
 
 def ensure_token(ent, name=""):
@@ -344,11 +349,17 @@ def checkin_status(ent, tok=None):
         return None
     try:
         s = requests.Session(); s.trust_env = False
-        r = s.post(BASE + EP_CHECKIN_STATUS, json={}, headers=_headers(tok),
-                   timeout=15, verify=False)
-        if r.status_code != 200:
-            return None
-        d = r.json()
+        try:
+            r = s.post(BASE + EP_CHECKIN_STATUS, json={}, headers=_headers(tok),
+                       timeout=15, verify=False)
+            if r.status_code != 200:
+                return None
+            d = r.json()
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
         if d.get("code") != 0 or not isinstance(d.get("data"), dict):
             return None
         t = d["data"]
@@ -380,12 +391,18 @@ def claim_checkin(ent, tok=None):
         return False, "凭据缺失，请从本地客户端导入", 0, 0
     try:
         s = requests.Session(); s.trust_env = False
-        r = s.post(BASE + EP_CHECKIN_CLAIM, json={}, headers=_headers(tok),
-                   timeout=20, verify=False)
         try:
-            d = r.json()
-        except Exception:
-            return False, "签到返回非 JSON：%s" % (r.text or "")[:80], 0, 0
+            r = s.post(BASE + EP_CHECKIN_CLAIM, json={}, headers=_headers(tok),
+                       timeout=20, verify=False)
+            try:
+                d = r.json()
+            except Exception:
+                return False, "签到返回非 JSON：%s" % (r.text or "")[:80], 0, 0
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
         if r.status_code == 200 and d.get("code") == 0 and isinstance(d.get("data"), dict):
             t = d["data"]
             return (True, "", int(t.get("credit") or 0), int(t.get("streak_days") or 0))
@@ -427,18 +444,24 @@ def report_activity(ent, tok=None):
               "X-IDE-Version": PRODUCT_VERSION, "X-Product": "WorkBuddy AI"})
     try:
         s = requests.Session(); s.trust_env = False
-        r = s.post(BASE + EP_REPORT, headers=h, json=[ev], timeout=25, verify=False)
-        d = r.json()
-        if r.status_code != 200 or d.get("code") not in (0, None):
-            return False, "上报失败 HTTP%s code=%s" % (r.status_code, d.get("code")), 0
+        try:
+            r = s.post(BASE + EP_REPORT, headers=h, json=[ev], timeout=25, verify=False)
+            d = r.json()
+            if r.status_code != 200 or d.get("code") not in (0, None):
+                return False, "上报失败 HTTP%s code=%s" % (r.status_code, d.get("code")), 0
+            days = 0
+            try:
+                r2 = s.get(BASE + EP_STREAK, headers=h, timeout=20, verify=False)
+                days = int((((r2.json() or {}).get("data") or {}).get("streak") or {}).get("days") or 0)
+            except Exception:
+                pass
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
     except Exception as e:
         return False, "上报异常：%s" % str(e)[:70], 0
-    days = 0
-    try:
-        r2 = s.get(BASE + EP_STREAK, headers=h, timeout=20, verify=False)
-        days = int((((r2.json() or {}).get("data") or {}).get("streak") or {}).get("days") or 0)
-    except Exception:
-        pass
     if days:
         return True, "活跃已上报（连登 %d 天）" % days, days
     return True, "活跃已上报", 0
@@ -461,17 +484,23 @@ def web_conversation(ent, tok=None, models=None):
     for m in (models or WBAI_FREE_ORDER):
         try:
             s = requests.Session(); s.trust_env = False
-            r = s.post(BASE + EP_WEB_CONV, headers=h,
-                       json={"prompt": "Hi", "model": m,
-                             "conversationOrigin": "workbuddy-app",
-                             "plugins": [{"name": "weixinpay",
-                                          "marketplace": "codebuddy-builtin"}]},
-                       timeout=40, verify=False)
-            d = r.json()
-            data = d.get("data") if isinstance(d.get("data"), dict) else {}
-            if r.status_code == 200 and d.get("code") in (0, None) and data.get("id"):
-                return True, "网页会话已建（%s）" % m
-            last = "HTTP%s code=%s" % (r.status_code, d.get("code"))
+            try:
+                r = s.post(BASE + EP_WEB_CONV, headers=h,
+                           json={"prompt": "Hi", "model": m,
+                                 "conversationOrigin": "workbuddy-app",
+                                 "plugins": [{"name": "weixinpay",
+                                              "marketplace": "codebuddy-builtin"}]},
+                           timeout=40, verify=False)
+                d = r.json()
+                data = d.get("data") if isinstance(d.get("data"), dict) else {}
+                if r.status_code == 200 and d.get("code") in (0, None) and data.get("id"):
+                    return True, "网页会话已建（%s）" % m
+                last = "HTTP%s code=%s" % (r.status_code, d.get("code"))
+            finally:
+                try:
+                    s.close()
+                except Exception:
+                    pass
         except Exception as e:
             last = str(e)[:70]
     return False, "网页会话建失败：%s" % (last or "模型链全部未成功")
@@ -538,10 +567,16 @@ def gw_models(ent, force=False):
     models, promos, trial = [], [], None
     try:
         s = requests.Session(); s.trust_env = False
-        r = s.get(BASE + EP_CONFIG, headers=_headers(ent.get("token") or ""),
-                  timeout=25, verify=False)
-        if r.status_code == 200:
-            data = (r.json().get("data") or {})
+        try:
+            r = s.get(BASE + EP_CONFIG, headers=_headers(ent.get("token") or ""),
+                      timeout=25, verify=False)
+            data = (r.json().get("data") or {}) if r.status_code == 200 else None
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+        if data is not None:
             for m in (data.get("models") or []):
                 mid = str(m.get("modelId") or m.get("id") or "").strip()
                 if not mid:
@@ -632,10 +667,16 @@ def _fetch_trial_start(ent, trial):
         return None
     try:
         s = requests.Session(); s.trust_env = False
-        rp = s.get(BASE + "/v2/user-asset/portrait",
-                   headers=_headers(ent.get("token") or ""),
-                   params={"keys": key}, timeout=15, verify=False)
-        pj = rp.json() if rp.status_code == 200 else {}
+        try:
+            rp = s.get(BASE + "/v2/user-asset/portrait",
+                       headers=_headers(ent.get("token") or ""),
+                       params={"keys": key}, timeout=15, verify=False)
+            pj = rp.json() if rp.status_code == 200 else {}
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
         items = ((pj.get("data") or {}).get("items") or {})
         raw = items.get(key)
         return float(raw) if raw else None
@@ -757,9 +798,36 @@ def chat_stream(ent, openai_body, name=None):
                       timeout=CHAT_TIMEOUT, verify=True, stream=True,
                       proxies={"http": None, "https": None})
     if r.status_code >= 400:
-        raise UpstreamErr(r.status_code, r.text[:300])
+        # stream=True 已建立连接：错误体读完后必须 close，否则响应对象无引用者、
+        # 连接只能等 GC 回收（2026-12-22 补，同 lingxi/workbuddy 的写法）。
+        try:
+            txt = r.text[:300]
+        except Exception:
+            txt = ""
+        try:
+            r.close()
+        except Exception:
+            pass
+        raise UpstreamErr(r.status_code, txt)
     r.encoding = "utf-8"     # 上游 SSE 无 charset，防中文乱码（workbuddy.py 同款坑）
-    return r.iter_lines(decode_unicode=True)
+    it = r.iter_lines(decode_unicode=True)
+
+    def _closing():
+        # 包一层：流耗尽/被 close 时立即关闭 Response（CodeArts / officeace 同款坑，
+        # 2026-12-22 补）：裸 iter_lines 无引用者 close → 只能等 GC 回收。
+        try:
+            for ln in it:
+                yield ln
+        finally:
+            try:
+                it.close()
+            except Exception:
+                pass
+            try:
+                r.close()
+            except Exception:
+                pass
+    return _closing()
 
 
 class UpstreamErr(Exception):
@@ -953,6 +1021,11 @@ def read_account(name, ent):
                 "level": "?", "energy": None, "streak_days": None,
                 "signed_today": False, "credits": {"remain": 0, "total": 0, "used": 0},
                 "packages": [], "buddy": {"state": "unknown"}}
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
 
 
 def _selfcheck_models():

@@ -290,6 +290,62 @@ class TestStreamFrames(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 429)
 
 
+class TestChatStreamErrorCloses(unittest.TestCase):
+    """stream=True 的 >=400 错误响应必须 close（2026-12-22 资源泄漏回归）。"""
+
+    class _ErrResp(_FakeResp):
+        def __init__(self, lines, status=429):
+            super().__init__(lines)
+            self.status_code = status
+            self.text = "\n".join(lines)
+            self.headers = {"content-type": "application/json"}
+
+        def json(self):
+            return {"error": {"message": "积分耗尽"}}
+
+    def test_http_error_closes_response(self):
+        ent = {"token": "tok", "user_id": "u1", "email": "a@b.c"}
+        resp = self._ErrResp(["rate limited"], status=429)
+        with mock.patch.object(q, "ensure_sidecar", return_value=(True, "")), \
+                mock.patch.object(q, "_need_renew", return_value=False), \
+                mock.patch.object(q, "build_upstream_body",
+                                  return_value=({"model": "m"}, "m")), \
+                mock.patch.object(q, "machine_id_of", return_value="ofm-1"), \
+                mock.patch.object(q, "sign_request",
+                                  return_value=(True, {"headers": {}}, 1)), \
+                mock.patch.object(q.requests, "post", return_value=resp):
+            with self.assertRaises(q.QWError):
+                list(q.chat_stream(ent, {"messages": []}))
+        self.assertTrue(resp.closed, "HTTP 错误响应必须 close")
+
+    def test_json_error_envelope_closes_response(self):
+        """HTTP 200 + application/json 的错误信封（err 分支）也要 close。"""
+        ent = {"token": "tok", "user_id": "u1", "email": "a@b.c"}
+
+        class _JsonErr(_FakeResp):
+            def __init__(self):
+                super().__init__([])
+                self.status_code = 200
+                self.text = "{}"
+                self.headers = {"content-type": "application/json"}
+
+            def json(self):
+                return {"error": {"message": "invalid_grant"}}
+
+        resp = _JsonErr()
+        with mock.patch.object(q, "ensure_sidecar", return_value=(True, "")), \
+                mock.patch.object(q, "_need_renew", return_value=False), \
+                mock.patch.object(q, "build_upstream_body",
+                                  return_value=({"model": "m"}, "m")), \
+                mock.patch.object(q, "machine_id_of", return_value="ofm-1"), \
+                mock.patch.object(q, "sign_request",
+                                  return_value=(True, {"headers": {}}, 1)), \
+                mock.patch.object(q.requests, "post", return_value=resp):
+            with self.assertRaises(q.QWError):
+                list(q.chat_stream(ent, {"messages": []}))
+        self.assertTrue(resp.closed, "JSON 错误信封的响应必须 close")
+
+
 class TestReadAccount(unittest.TestCase):
     def test_missing_token_reports_actionable_error(self):
         r = q.read_account("x", {})

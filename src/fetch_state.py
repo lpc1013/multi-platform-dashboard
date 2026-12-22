@@ -148,6 +148,11 @@ def refresh(rt):
         return None, str(d.get("msg", ""))[:80]
     except Exception as e:
         return None, str(e)[:80]
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
 
 
 _SESS_CACHE = {}          # token -> Session（跨刷新复用 TCP+TLS 连接：全量并发时

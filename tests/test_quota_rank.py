@@ -202,9 +202,13 @@ class TestDsflashChannelRank(unittest.TestCase):
         k = self._rank(ch, {})
         self.assertEqual(k[0], 0)
 
-    def test_daily_free_only_boosts_same_day_not_model_rows(self):
-        # daily_free 只用于账号级排序（account_sort_key），频道级被 pop 掉，
-        # 否则所有通道都会因同账号的一份每日免费额度挤进免费层。
+    def test_daily_free_boosts_officeace_channel_tier(self):
+        """2026-12-22 用户定案「负载均衡优先免费」：OfficeACE 的每日签到积分
+        （daily_free，每号每日 50 分）就是发给 DS 行的免费额度，且果办在 DS 池里
+        只有**一条模型行**（deepseek-v4.1-flash），不存在「同账号多行被误抬」。
+        旧实现一律 pop 掉 daily_free → 果办被判付费层，排到「明天到期的灵犀智点」
+        后面，与用户「优先免费」相悖（实测 8793：rank1=lingxi paid、rank2=果办 free）。
+        故仅对 officeace 放行；wbai 等多行平台仍按行判（见下一条用例）。"""
         row = {"prov": "officeace", "name": "hw1", "ok": True,
                "daily_free": {"remain": 100},
                "packages": [{"remain": 100, "expire": "2027-01-01T00:00:00+08:00"}]}
@@ -212,8 +216,19 @@ class TestDsflashChannelRank(unittest.TestCase):
               "model": "deepseek-v4.1-flash", "weight": 1.0,
               "key": ("officeace", "hw1", "deepseek-v4.1-flash")}
         k = self._rank(ch, row)
-        # 频道级判定仍以 packages 到期为准（付费层）
-        self.assertEqual(k[0], 1)
+        self.assertEqual(k[0], 0, "果办有每日免费额度 → 免费层（优先花免费的）")
+
+    def test_daily_free_not_boost_wbai_model_rows(self):
+        """wbai 一个账号挂多条模型行：daily_free 不能把整号所有行都抬成免费层
+        （否则 -sg 付费行会排到免费限免行前面）。故 wbai 仍按行判。"""
+        row = {"prov": "wbai", "name": "wb1", "ok": True,
+               "daily_free": {"remain": 100},
+               "packages": [{"remain": 100, "expire": "2027-01-01T00:00:00+08:00"}]}
+        ch = {"prov": "wbai", "name": "wb1", "ent": self.ENT,
+              "model": "deepseek-v4.1-flash-sg", "weight": 1.0,
+              "key": ("wbai", "wb1", "deepseek-v4.1-flash-sg")}
+        k = self._rank(ch, row)
+        self.assertEqual(k[0], 1, "-sg 付费行不能被账号级 daily_free 抬成免费层")
 
 
 class TestDsflashPickTieredRoundRobin(unittest.TestCase):

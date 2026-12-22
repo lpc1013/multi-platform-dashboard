@@ -1305,28 +1305,41 @@ def chat_stream(ent, openai_body, name=""):
             txt = r.text[:4000]
         except Exception:
             txt = ""
+        # stream=True：错误体读完即 close（2026-12-22 补，防连接占用到 GC）
+        try:
+            r.close()
+        except Exception:
+            pass
         err = upstream_error(txt, r.status_code)
         raise err or QWError(r.status_code if r.status_code in (400, 403, 429) else 502,
                              "千问办公返回 HTTP %s %s" % (r.status_code, txt[:160]))
     if "application/json" in (r.headers.get("content-type") or ""):
         try:
-            j = r.json()
-        except Exception:
-            raise QWError(502, "千问办公返回了无效 JSON")
-        err = upstream_error(j, r.status_code)
-        if err:
-            raise err
-        comp = _unwrap(j)
-        if not isinstance(comp, dict) or not isinstance(comp.get("choices"), list):
-            raise QWError(502, "千问办公返回了无效的模型响应")
-        comp = dict(comp)
-        comp["object"] = "chat.completion.chunk"
-        comp["model"] = model
-        comp["choices"] = [dict(c, delta=c.get("message") or c.get("delta") or {},
-                                message=None) for c in comp["choices"]]
-        yield "data: %s" % json.dumps(comp, ensure_ascii=False)
-        yield "data: [DONE]"
-        return
+            try:
+                j = r.json()
+            except Exception:
+                raise QWError(502, "千问办公返回了无效 JSON")
+            err = upstream_error(j, r.status_code)
+            if err:
+                raise err
+            comp = _unwrap(j)
+            if not isinstance(comp, dict) or not isinstance(comp.get("choices"), list):
+                raise QWError(502, "千问办公返回了无效的模型响应")
+            comp = dict(comp)
+            comp["object"] = "chat.completion.chunk"
+            comp["model"] = model
+            comp["choices"] = [dict(c, delta=c.get("message") or c.get("delta") or {},
+                                    message=None) for c in comp["choices"]]
+            yield "data: %s" % json.dumps(comp, ensure_ascii=False)
+            yield "data: [DONE]"
+            return
+        finally:
+            # 非流式 JSON 响应也来自 stream=True 的 Response：读完后统一 close
+            # （2026-12-22 补：此前仅无效 JSON 分支 close，err/形状校验分支漏关）。
+            try:
+                r.close()
+            except Exception:
+                pass
 
     yield from _iter_frames(r, model)
 

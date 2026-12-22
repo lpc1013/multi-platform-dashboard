@@ -166,5 +166,80 @@ class TestRequestKindError(unittest.TestCase):
         self.assertEqual(st, 400)
 
 
+class TestSchemaFlatten(unittest.TestCase):
+    """schema 关键字压平（2026-12-22 实测根因，勿回退）。
+
+    实测：``anyOf`` / ``oneOf`` / ``allOf`` / ``const`` / ``$ref`` / ``type`` 数组，
+    以及任意节点缺 ``type``（只有 description、只有 enum），都会让灵犀首帧回
+    ``AIError AI服务异常``（不扣费）；压平后全部 ``Success``。
+    """
+
+    def _flat(self, schema):
+        return lx._flatten_schema(schema, 1)
+
+    def test_anyof_collapsed_to_single_branch(self):
+        out = self._flat({"anyOf": [{"type": "string"}, {"type": "number"}]})
+        self.assertIn(out.get("type"), ("string", "number"))
+        self.assertNotIn("anyOf", out)
+
+    def test_anyof_prefers_object_branch(self):
+        out = self._flat({"anyOf": [
+            {"type": "string"},
+            {"type": "object", "properties": {"k": {"type": "string"}}}]})
+        self.assertEqual(out.get("type"), "object")
+        self.assertIn("k", out["properties"])
+
+    def test_oneof_and_nullable(self):
+        out = self._flat({"oneOf": [{"type": "null"}, {"type": "array", "items": {"type": "string"}}]})
+        self.assertEqual(out.get("type"), "array")
+        self.assertEqual(out["items"].get("type"), "string")
+
+    def test_const_becomes_enum(self):
+        out = self._flat({"const": "fixed"})
+        self.assertEqual(out.get("enum"), ["fixed"])
+        self.assertIn(out.get("type"), ("string",))
+
+    def test_ref_resolved_or_dropped(self):
+        out = self._flat({"$ref": "#/definitions/X"})
+        self.assertNotIn("$ref", out)
+        self.assertTrue(out.get("type"))
+
+    def test_type_array_takes_non_null(self):
+        out = self._flat({"type": ["string", "null"]})
+        self.assertEqual(out["type"], "string")
+
+    def test_missing_type_inferred(self):
+        self.assertTrue(self._flat({"description": "only desc"}).get("type"))
+        self.assertTrue(self._flat({"enum": ["x", "y"]}).get("type"))
+        self.assertTrue(self._flat({}).get("type"))
+
+    def test_nested_properties_flattened(self):
+        out = self._flat({"type": "object", "properties": {
+            "o": {"type": "object", "properties": {
+                "in": {"oneOf": [{"type": "string"}, {"type": "number"}]}}}}})
+        inner = out["properties"]["o"]["properties"]["in"]
+        self.assertNotIn("oneOf", inner)
+        self.assertTrue(inner.get("type"))
+
+    def test_allof_merged(self):
+        out = self._flat({"allOf": [
+            {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]},
+            {"type": "object", "properties": {"b": {"type": "integer"}}}]})
+        self.assertEqual(out.get("type"), "object")
+        self.assertIn("a", out["properties"]); self.assertIn("b", out["properties"])
+
+    def test_sanitize_tools_flattens_real_client_schema(self):
+        # WorkBuddy/MCP 常见：嵌套 anyOf + const
+        tools = [_T("search", {"type": "object", "properties": {
+            "query": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "mode": {"const": "fast"}}})]
+        out, _ = lx._sanitize_tools(tools)
+        props = out[0]["function"]["parameters"]["properties"]
+        self.assertNotIn("anyOf", props["query"])
+        self.assertNotIn("const", props["mode"])
+        self.assertTrue(props["query"].get("type"))
+        self.assertTrue(props["mode"].get("type"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -746,12 +746,6 @@ body:has(#view-tokens.on) .qq > .maincol{min-width:0;width:100%;max-width:100%}
 .pkgc-v small{font-weight:600;color:var(--muted)}
 .pkgc .qbar{height:5px;display:flex}
 .ppmore{font-size:var(--fs-micro);color:var(--muted);padding:7px 2px 0}
-/* 添加账号：平台能力说明卡（第一行两列＝续期/滑块，第二行整行＝其它） */
-.hint-sm.hint3{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;margin-top:10px;
-  padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
-.hint-sm.hint3>div{line-height:1.65;min-width:0}
-.hint-sm.hint3>div:nth-child(3){grid-column:1 / -1;padding-top:7px;border-top:1px dashed var(--line)}
-.hint-sm.hint3 b{color:var(--ink2)}
 /* 圈问号：悬停看完整做法 */
 .qhelp{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;
   margin-left:5px;border-radius:50%;border:1px solid currentColor;font-size:10px;font-weight:800;
@@ -880,6 +874,35 @@ body:has(#view-tokens.on) .qq > .maincol{min-width:0;width:100%;max-width:100%}
 .toast.ok{background:var(--green)}
 .toast.err{background:var(--red)}
 
+/* ── 右下角「回到顶部」玻璃按钮（2026-12-22）──
+   毛玻璃质感 + 箭头 SVG；页面滚动超过 360px 才淡入，点一下快速滚回顶部（~320ms 缓动）。
+   层级 90：在内容之上、弹窗/提示（120/300）之下，不遮挡任何弹层。 */
+#toTop{
+  position:fixed;right:22px;bottom:22px;width:46px;height:46px;padding:0;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;cursor:pointer;
+  background:rgba(255,255,255,.55);border:1px solid rgba(255,255,255,.75);
+  -webkit-backdrop-filter:blur(14px) saturate(160%);backdrop-filter:blur(14px) saturate(160%);
+  box-shadow:0 8px 28px rgba(10,37,64,.16), inset 0 1px 0 rgba(255,255,255,.85);
+  color:var(--ink2);opacity:0;visibility:hidden;transform:translateY(14px) scale(.92);
+  transition:opacity .22s ease,transform .22s ease,visibility .22s,box-shadow .2s,background .2s;
+  z-index:90;
+}
+#toTop.show{opacity:1;visibility:visible;transform:none}
+#toTop:hover{background:rgba(255,255,255,.75);transform:translateY(-2px);
+  box-shadow:0 12px 34px rgba(10,37,64,.22), inset 0 1px 0 rgba(255,255,255,.9)}
+#toTop:active{transform:translateY(0) scale(.94)}
+#toTop:focus-visible{outline:2px solid #b9b1ff;outline-offset:2px}
+#toTop svg{width:20px;height:20px;display:block;pointer-events:none}
+html[data-theme="dark"] #toTop{
+  background:rgba(30,40,58,.55);border-color:rgba(255,255,255,.16);color:var(--ink);
+  box-shadow:0 8px 28px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.12);
+}
+html[data-theme="dark"] #toTop:hover{background:rgba(40,52,74,.72)}
+@media (max-width:640px){
+  #toTop{right:14px;bottom:16px;width:42px;height:42px}
+  #toTop svg{width:18px;height:18px}
+}
+
 /* ── 添加账号弹窗 ── */
 .modal-mask{position:fixed;inset:0;background:rgba(10,37,64,.42);display:flex;align-items:center;
   justify-content:center;z-index:120;padding:18px;backdrop-filter:blur(2px)}
@@ -921,9 +944,7 @@ body:has(#view-tokens.on) .qq > .maincol{min-width:0;width:100%;max-width:100%}
 .x{border:0;background:#f1f4f8;width:30px;height:30px;border-radius:9px;font-size:18px;line-height:1;
   cursor:pointer;color:var(--ink2)}
 .x:hover{background:#e7ebf2}
-/* 标签区：**不设内部滚动**（双滚动容器会让弹窗“滑滑的”：滚轮在两块区域间跳、
-   而拖动选择文本时指针一旦越界就会被容器自动滚动带跑）。9 个平台标签换行后
-   由外层 .tabpanes 统一滚动，全弹窗只有一个滚动条。 */
+/* 通用 .tab 基线（供反代弹窗的模型目录/刷新按钮复用） */
 .tabs{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:16px;flex:0 0 auto;
   padding-right:2px}
 .tab{border:1px solid var(--line);background:var(--card);color:var(--ink2);padding:8px 13px;border-radius:9px;
@@ -1021,29 +1042,6 @@ body:has(#view-tokens.on) .qq > .maincol{min-width:0;width:100%;max-width:100%}
   .chk{font-size:var(--fs-aux);padding:9px 4px}
   .stat .v{font-size:var(--fs-display-sm)}
 }
-
-/* ── 添加账号：常用平台平铺 + 「更多」下拉（挂在标题栏右侧，固定可见） ── */
-.modal-head .more-wrap{position:relative;margin-left:auto;margin-right:10px}
-.modal-head .more-btn{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);
-  background:var(--card);color:var(--ink2);padding:8px 13px;border-radius:9px;font-size:var(--fs-aux);
-  font-weight:600;cursor:pointer;transition:.14s;user-select:none}
-.modal-head .more-btn:hover{border-color:#c9d2e0;background:#fafbfd}
-.modal-head .more-btn.on{background:var(--brand-soft);border-color:#c5c0ff;color:#4b41d6}
-.modal-head .more-btn .mchev{font-size:10px;color:var(--muted)}
-.modal-head .more-panel{display:none;position:absolute;right:0;top:calc(100% + 8px);z-index:80;
-  background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-lg);
-  padding:7px;grid-template-columns:1fr 1fr;gap:6px;min-width:300px;max-height:320px;overflow:auto}
-.modal-head .more-wrap.open .more-panel{display:grid}
-.modal-head .more-panel .tab{width:100%;text-align:left;white-space:nowrap;background:var(--card)}
-
-/* ── 登录反馈：全局状态行加粗着色 + 进行中绿圈旋转 ── */
-.addmsg{font-size:var(--fs-body)!important;font-weight:700!important;padding:13px 24px!important}
-.addmsg.ok{color:#0b7a52!important;background:var(--green-soft)!important}
-.addmsg.err{color:#b91c1c!important;background:var(--red-soft)!important}
-.addmsg.bus{color:var(--ink)!important;background:var(--brand-soft)!important}
-.addmsg.bus::before{content:"";display:inline-block;width:13px;height:13px;flex:none;
-  border:2.5px solid var(--green);border-top-color:transparent;border-radius:50%;
-  animation:apispin .7s linear infinite;vertical-align:-2px;margin-right:8px}
 
 /* ══════════════════════════════════════════════════════════════════════════
    反代「额度与路由」弹窗 · GitHub Primer 风格（2026-12-01 重构）
@@ -1387,6 +1385,12 @@ body:has(#view-tokens.on) .qq > .maincol{min-width:0;width:100%;max-width:100%}
 .dsflash-card .dsflash-detail-btn:hover{background:var(--brand-soft);border-color:#c5c0ff}
 .dsflash-card.collapsed .dsflash-meta{margin-bottom:2px}
 .dsflash-card .acctlist{margin-bottom:4px}
+/* 分级回退深度选择器（2026-12-22）：与 dsflash-meta 同风格，卡片内嵌控件 */
+.dsflash-card .dsfill-depth,.dsflash-depth{font-size:var(--fs-micro);color:var(--ink2);line-height:1.6}
+.ddepth-sel,.dsdepth-sel{height:24px;margin:0 4px;padding:0 4px;border:1px solid var(--line);border-radius:6px;
+  background:#fff;color:var(--ink);font-size:11.5px;cursor:pointer}
+.dsflash-depth .dsdepth-sel:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 2px var(--brand-soft)}
+.dsflash-depth small{color:var(--muted)}
 .dftier{display:inline-block;margin-left:5px;padding:0 5px;border-radius:5px;font-size:10px;line-height:16px;font-weight:600;vertical-align:middle}
 .dftier.tier-free{background:rgba(16,185,129,.14);color:#047857;border:1px solid rgba(16,185,129,.35)}
 .dftier.tier-paid{background:rgba(139,92,246,.10);color:#6d28d9;border:1px solid rgba(139,92,246,.30)}
@@ -1540,6 +1544,200 @@ body:has(#view-tokens.on) .qq > .maincol{min-width:0;width:100%;max-width:100%}
 #apiMask #apiTestOut.err{color:var(--red)}
 #provMask.modal-mask, #apiMask.modal-mask{background:rgba(24,24,27,.42)}
 
+
+/* acc-dialog v2 */
+#addMask.modal-mask{background:rgba(24,24,27,.42);backdrop-filter:blur(3px);z-index:120}
+/* 三段式外壳：Header 64 / Body 1fr / Footer 64 —— 用 CSS Grid 约束，禁止第三列 */
+#addMask .acc-dialog{
+  --pc:#18181b; --pc-soft:rgba(24,24,27,.06);
+  width:min(880px,calc(100vw - 48px)); height:min(720px,88dvh);
+  display:grid; grid-template-rows:64px minmax(0,1fr) 64px;
+  border-radius:16px; overflow:hidden; background:#fff; color:var(--ink);
+  border:1px solid var(--line);
+  box-shadow:0 12px 40px rgba(24,24,27,.14), 0 2px 6px rgba(24,24,27,.06);
+  animation:pop .18s ease;
+}
+#addMask .acc-dialog *{box-sizing:border-box}
+/* Header */
+#addMask .acc-header{display:flex;align-items:center;justify-content:space-between;padding:0 24px;
+  border-bottom:1px solid var(--line);flex:none;min-width:0}
+#addMask .acc-header-t{display:flex;align-items:center;gap:10px;min-width:0}
+#addMask .acc-header-ico{display:inline-flex;align-items:center;justify-content:center;color:var(--ink2)}
+#addMask .acc-title{font-size:18px;font-weight:600;color:var(--ink);letter-spacing:-.01em;white-space:nowrap}
+#addMask .acc-x{flex:none;width:32px;height:32px;border:1px solid transparent;border-radius:8px;background:transparent;
+  color:var(--muted);cursor:pointer;display:flex;align-items:center;justify-content:center;transition:background .12s,color .12s}
+#addMask .acc-x:hover{background:#f4f4f5;color:var(--ink)}
+/* Body：双栏 224 + 1fr，min-width:0 防撑破 */
+#addMask .acc-body{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:0;min-width:0}
+#addMask .acc-sidebar{min-height:0;overflow-y:auto;overflow-x:hidden;border-right:1px solid var(--line);
+  background:#fafafa;display:flex;flex-direction:column;padding:12px 10px 10px}
+#addMask .acc-search{display:flex;align-items:center;gap:7px;padding:0 10px;height:36px;border:1px solid var(--line);
+  border-radius:8px;background:#fff;color:var(--muted);flex:none;margin-bottom:12px}
+#addMask .acc-search:focus-within{border-color:var(--line-strong);box-shadow:0 0 0 3px rgba(24,24,27,.05)}
+#addMask .acc-search input{flex:1;min-width:0;border:0;outline:0;background:transparent;font-size:13px;color:var(--ink)}
+#addMask .acc-search input::placeholder{color:#a1a1aa}
+#addMask .acc-sidehead{display:flex;align-items:center;gap:4px;padding:0 8px 8px;font-size:11px;font-weight:600;
+  letter-spacing:.06em;color:var(--muted);text-transform:uppercase;flex:none}
+#addMask .acc-count{font-weight:500}
+#addMask .acc-list{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:2px}
+#addMask .acc-item{position:relative;display:flex;align-items:center;gap:10px;width:100%;height:44px;padding:0 8px 0 10px;
+  border:1px solid transparent;border-radius:8px;background:transparent;cursor:pointer;text-align:left;color:var(--ink2);
+  transition:background .12s,color .12s;flex:none}
+#addMask .acc-item:hover{background:#f1f1f3;color:var(--ink)}
+#addMask .acc-item.on{background:#fff;color:var(--ink);border-color:var(--line);box-shadow:0 1px 2px rgba(24,24,27,.05)}
+#addMask .acc-item-ico{flex:none;width:28px;height:28px;border-radius:7px;background:var(--pc);color:#fff;
+  display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;letter-spacing:-.02em}
+#addMask .acc-item-txt{display:flex;flex-direction:column;min-width:0;line-height:1.3;flex:1}
+#addMask .acc-item-nm{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#addMask .acc-item-sub{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#addMask .acc-item.on .acc-item-nm{font-weight:600}
+#addMask .acc-item-chk{flex:none;display:none;color:var(--pc)}
+#addMask .acc-item.on .acc-item-chk{display:inline-flex}
+#addMask .acc-empty{padding:18px 12px;font-size:12px;color:var(--muted);text-align:center;line-height:1.6}
+/* Content：唯一纵向滚动容器，禁止横向 */
+#addMask .acc-content{min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;padding:20px 24px 16px}
+#addMask .acc-platform{display:none;min-width:0}
+#addMask .acc-platform.on{display:block}
+#addMask .acc-ptop{display:flex;align-items:center;gap:12px;margin-bottom:8px;min-width:0}
+#addMask .acc-pico{width:40px;height:40px;border-radius:10px;background:var(--pc);color:#fff;flex:none;
+  display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700}
+#addMask .acc-pname{font-size:20px;font-weight:600;color:var(--ink);line-height:1.25;letter-spacing:-.01em}
+#addMask .acc-pkind{font-size:12px;color:var(--muted);line-height:1.4;margin-top:2px}
+/* 平台属性：紧凑单行，不做大卡片 */
+#addMask .acc-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;font-size:12px;line-height:1.5;min-width:0}
+#addMask .acc-meta-item{display:inline-flex;align-items:baseline;gap:6px;white-space:nowrap}
+#addMask .acc-meta-k{color:var(--muted)}
+#addMask .acc-meta-v{color:var(--ink2);font-weight:500}
+#addMask .acc-meta-v.ok{color:#15803d}
+#addMask .acc-meta-v.warn{color:#b45309}
+#addMask .acc-meta-v.no{color:var(--muted)}
+#addMask .acc-note{margin-top:4px;font-size:12px;line-height:1.55;color:var(--muted);min-width:0}
+/* 表单字段 */
+#addMask .acc-field{margin-bottom:16px;min-width:0}
+#addMask .acc-label{display:flex;align-items:baseline;gap:8px;margin-bottom:6px}
+#addMask .acc-label label,#addMask .acc-label>span:first-child{font-size:13px;font-weight:500;color:var(--ink2)}
+#addMask .acc-opt{font-size:11px;color:var(--muted)}
+#addMask .acc-field label{display:block;font-size:13px;font-weight:500;color:var(--ink2);margin-bottom:6px;line-height:1.5}
+#addMask .acc-input,#addMask .acc-form .field input,#addMask .acc-form .field textarea,#addMask .acc-form .field select{
+  width:100%;max-width:100%;height:40px;border:1px solid var(--line);border-radius:8px;padding:0 12px;
+  font-size:14px;font-family:inherit;outline:none;background:#fff;color:var(--ink);
+  transition:border-color .12s,box-shadow .12s;min-width:0}
+#addMask .acc-form{min-width:0}
+#addMask .acc-form .field{margin-bottom:16px;min-width:0}
+#addMask .acc-form .field textarea{height:auto;padding:9px 12px;line-height:1.55;resize:vertical}
+#addMask .acc-form .field input::placeholder,#addMask .acc-form .field textarea::placeholder,
+#addMask .acc-input::placeholder{color:#a1a1aa}
+#addMask .acc-input:focus,#addMask .acc-form .field input:focus,#addMask .acc-form .field textarea:focus,
+#addMask .acc-form .field select:focus{border-color:var(--pc);box-shadow:0 0 0 3px var(--pc-soft)}
+/* 接入方式选项组：仅当前平台支持的方式 */
+#addMask .mode-group{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;min-width:0}
+#addMask .mode-opt{display:flex;align-items:center;gap:8px;height:40px;padding:0 10px;border:1px solid var(--line);
+  border-radius:8px;background:#fff;color:var(--ink2);cursor:pointer;font-size:13px;font-weight:500;
+  transition:border-color .12s,background .12s;min-width:0;text-align:left}
+#addMask .mode-opt:hover{border-color:var(--line-strong);background:#fafafa}
+#addMask .mode-opt.on{border-color:var(--pc);background:#fff;color:var(--ink);
+  box-shadow:0 0 0 2px var(--pc-soft)}
+#addMask .mode-ico{display:inline-flex;flex:none;color:var(--muted)}
+#addMask .mode-opt.on .mode-ico{color:var(--pc)}
+#addMask .mode-txt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#addMask .mode-dot{flex:none;width:14px;height:14px;border-radius:50%;border:1px solid var(--line-strong);background:#fff;position:relative}
+#addMask .mode-opt.on .mode-dot{border-color:var(--pc)}
+#addMask .mode-opt.on .mode-dot::after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--pc)}
+/* 表单按钮：主操作 = 平台实色，次操作 = 中性描边 */
+#addMask .acc-form .btn-main.sm,#addMask .acc-form .btn-ghost,#addMask .acc-form button.acc-submit{
+  width:100%;max-width:100%;height:38px;padding:0 14px;border-radius:8px;font-size:13px;font-weight:500;
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;margin-top:0;
+  transition:filter .12s,background .12s,border-color .12s;box-shadow:none}
+#addMask .acc-form .btn-main.sm{background:var(--pc);color:#fff;border:1px solid transparent}
+#addMask .acc-form .btn-main.sm:hover:not(:disabled){filter:brightness(.92)}
+#addMask .acc-form .btn-main.sm:disabled{opacity:.55;cursor:not-allowed}
+#addMask .acc-form .btn-ghost{background:#fff;color:var(--ink);border:1px solid var(--line-strong)}
+#addMask .acc-form .btn-ghost:hover:not(:disabled){background:#fafafa;border-color:#c4c4c8}
+#addMask .acc-form .btn-ghost+.btn-ghost,#addMask .acc-form .btn-main.sm+.btn-main.sm,
+#addMask .acc-form .btn-ghost+.btn-main.sm,#addMask .acc-form .btn-main.sm+.btn-ghost{margin-top:8px}
+#addMask .acc-form .btn-main.sm+.field,#addMask .acc-form .btn-ghost+.field{margin-top:16px}
+#addMask .acc-form .btn-main.sm+.field>label,#addMask .acc-form .btn-ghost+.field>label{margin-top:2px}
+/* 进度/提示文本 */
+#addMask .acc-form [id$="SmsTxt"],#addMask .acc-form [id$="Txt"],#addMask #zcOauthBox{
+  margin-top:8px;font-size:12px;color:var(--ink2);line-height:1.6;min-width:0;word-break:break-word}
+#addMask #zcOauthBox{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fafafa}
+#addMask .acc-form a{color:var(--pc);text-decoration:none;font-size:12px}
+#addMask .acc-form a:hover{text-decoration:underline}
+#addMask .batch-toggle{margin:14px 0 0;font-size:12.5px;color:var(--ink2);display:flex;align-items:center;gap:6px}
+#addMask .batch-toggle input{accent-color:var(--pc);width:14px;height:14px;margin:0}
+/* 状态条：内容区底部（不随内容滚走） */
+#addMask .acc-footmsg{margin:12px 0 0;padding:10px 12px;font-size:12px;line-height:1.6;white-space:pre-wrap;
+  word-break:break-word;border:1px solid var(--line);border-radius:8px;background:#fafafa;color:var(--ink2);min-width:0}
+#addMask .acc-footmsg:empty{display:none}
+#addMask .acc-footmsg.ok{color:#15803d;background:#f0fdf4;border-color:#dcfce7}
+#addMask .acc-footmsg.err{color:#b91c1c;background:#fef2f2;border-color:#fee2e2}
+#addMask .acc-footmsg.bus{color:var(--ink);background:#fafafa}
+#addMask .acc-footmsg.bus::before{content:"";display:inline-block;width:12px;height:12px;flex:none;
+  border:2px solid #a1a1aa;border-top-color:transparent;border-radius:50%;animation:apispin .7s linear infinite;
+  vertical-align:-2px;margin-right:8px}
+/* Footer：固定底栏 */
+#addMask .acc-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 24px;
+  border-top:1px solid var(--line);background:#fff;flex:none;min-width:0}
+#addMask .acc-foot-left{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);white-space:nowrap}
+#addMask .acc-foot-dot{width:5px;height:5px;border-radius:50%;background:var(--pc)}
+#addMask .acc-foot-acts{display:flex;align-items:center;gap:8px;flex:none}
+#addMask .acc-btn{height:36px;padding:0 16px;border-radius:8px;font-size:13px;font-weight:500;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;transition:filter .12s,background .12s,border-color .12s}
+#addMask .acc-btn.ghost{background:#fff;color:var(--ink);border:1px solid var(--line-strong)}
+#addMask .acc-btn.ghost:hover{background:#fafafa;border-color:#c4c4c8}
+#addMask .acc-btn.primary{background:var(--pc);color:#fff;border:1px solid transparent}
+#addMask .acc-btn.primary:hover{filter:brightness(.92)}
+/* 滚动条：全局 thin，但本弹窗自定细条（两属性覆盖 auto，避免 Chromium 忽略 webkit） */
+#addMask .acc-sidebar,#addMask .acc-content{scrollbar-width:thin;scrollbar-color:#d4d4d8 transparent}
+#addMask .acc-sidebar::-webkit-scrollbar,#addMask .acc-content::-webkit-scrollbar{width:6px;height:6px}
+#addMask .acc-sidebar::-webkit-scrollbar-thumb,#addMask .acc-content::-webkit-scrollbar-thumb{
+  background:#d4d4d8;border-radius:3px;border:0}
+/* 移动端：平台选择与账号配置两步式（不强行压缩桌面双栏）
+   —— 侧栏只显示搜索框 + 列表（隐藏“全部平台·N”标题）；选中平台后主区填满剩余高度 */
+@media (max-width:720px){
+  #addMask .acc-dialog{width:calc(100vw - 24px);height:min(680px,calc(100dvh - 24px));grid-template-rows:56px minmax(0,1fr) 60px}
+  #addMask .acc-body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  #addMask .acc-sidebar{flex-direction:column;border-right:0;border-bottom:1px solid var(--line);
+    max-height:38vh;padding:10px 10px 6px;overflow-y:auto}
+  #addMask .acc-sidehead{display:none}
+  #addMask .acc-list{flex:1 1 auto;min-height:0}
+  #addMask .acc-item{height:40px;padding:0 8px 0 8px}
+  #addMask .acc-item-chk{display:none!important}
+  #addMask .acc-content{padding:12px 14px 12px}
+  #addMask .acc-header{padding:0 16px}
+  #addMask .acc-footer{padding:0 16px}
+  #addMask .acc-pname{font-size:18px}
+  #addMask .acc-ptop{gap:10px}
+  #addMask .acc-pico{width:34px;height:34px;border-radius:8px;font-size:13px}
+  #addMask .mode-group{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+  /* 移动端“两步式”：初始只显示平台列表；选中平台后隐藏列表，只显示配置区（返回按钮回列表） */
+  #addMask .acc-dialog.acc-step-config .acc-sidebar{display:none}
+  #addMask .acc-dialog.acc-step-config .acc-body{grid-template-rows:minmax(0,1fr)}
+  #addMask .acc-back{display:none}
+  #addMask .acc-dialog.acc-step-config .acc-back{display:inline-flex}
+}
+/* 返回平台列表（移动端两步式用；桌面隐藏） */
+#addMask .acc-back{display:none;align-items:center;gap:6px;height:32px;padding:0 10px 0 6px;border:1px solid var(--line);
+  border-radius:8px;background:#fff;color:var(--ink2);font-size:13px;cursor:pointer;flex:none;margin-right:4px}
+#addMask .acc-back:hover{background:#fafafa;color:var(--ink)}
+#addMask .acc-back svg{width:14px;height:14px}
+/* 深色主题 */
+html[data-theme="dark"] #addMask .acc-dialog{background:#161b22;border-color:#30363d;color:var(--ink);box-shadow:0 12px 40px rgba(0,0,0,.5)}
+html[data-theme="dark"] #addMask .acc-sidebar,html[data-theme="dark"] #addMask .acc-footer{background:#0d1117;border-color:#30363d}
+html[data-theme="dark"] #addMask .acc-header{border-color:#30363d}
+html[data-theme="dark"] #addMask .acc-search,html[data-theme="dark"] #addMask .acc-input,
+html[data-theme="dark"] #addMask .acc-form .field input,html[data-theme="dark"] #addMask .acc-form .field textarea,
+html[data-theme="dark"] #addMask .acc-form .field select,html[data-theme="dark"] #addMask .mode-opt,
+html[data-theme="dark"] #addMask .acc-form .btn-ghost,html[data-theme="dark"] #addMask .acc-btn.ghost{background:#0d1117;border-color:#30363d;color:var(--ink)}
+html[data-theme="dark"] #addMask .acc-item:hover{background:#1c2128}
+html[data-theme="dark"] #addMask .acc-item.on{background:#161b22;border-color:#30363d}
+html[data-theme="dark"] #addMask .mode-opt:hover{background:#1c2128}
+html[data-theme="dark"] #addMask .mode-opt.on{background:#161b22}
+html[data-theme="dark"] #addMask .acc-footmsg{background:#0d1117;border-color:#30363d;color:var(--ink2)}
+html[data-theme="dark"] #addMask .acc-footmsg.ok{color:#3fb950;background:#12291d;border-color:#1b3a2a}
+html[data-theme="dark"] #addMask .acc-footmsg.err{color:#f85149;background:#2e1516;border-color:#44201f}
+html[data-theme="dark"] #addMask .acc-x:hover{background:#1c2128}
+
 </style>
 </head>
 <body>
@@ -1659,473 +1857,595 @@ body:has(#view-tokens.on) .qq > .maincol{min-width:0;width:100%;max-width:100%}
 
 <div class="toast" id="toast"></div>
 
+<!-- 回到顶部（右下角玻璃按钮，滚动后出现；JS 在页面底部初始化） -->
+<button id="toTop" type="button" title="回到顶部" aria-label="回到顶部">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M12 19V5"/><path d="M5.5 11.5 12 5l6.5 6.5"/>
+  </svg>
+</button>
+
 <div class="modal-mask" id="addMask" style="display:none">
-  <div class="modal">
-    <div class="modal-head">
-      <div class="mtitle">➕ 添加账号</div>
-      <button class="x" id="addClose" title="关闭">×</button>
-    </div>
-    <div class="tabs">
-      <div class="tabsep">🤖 AI 助手 / 对话</div>
-      <button class="tab on" data-tab="workbuddy">WorkBuddy（短信）</button>
-      <button class="tab" data-tab="minimax">MiniMax（Token）</button>
-      <button class="tab" data-tab="baidu_dumate">DuMate（Cookie）</button>
-      <button class="tab" data-tab="doubao">豆包（Cookie）</button>
-      <div class="tabsep">🛠 编程 / 开发</div>
-      <button class="tab" data-tab="trae">Trae（积分）</button>
-      <button class="tab" data-tab="qoder">Qoder CN（Credits）</button>
-      <button class="tab" data-tab="zcode">ZCode（z.ai）</button>
-      <button class="tab" data-tab="codearts">CodeArts Agent（积分）</button>
-      <div class="tabsep">📄 办公 / 云平台</div>
-      <button class="tab" data-tab="lingxi">WPS 灵犀（智点）</button>
-      <button class="tab" data-tab="officeace">OfficeACE（华为云）</button>
-      <button class="tab" data-tab="qwenwork">千问办公（积分）</button>
-      <button class="tab" data-tab="raccoon">商汤小浣熊（积分）</button>
-      <div class="tabsep">🌐 AI 浏览器</div>
-      <button class="tab" data-tab="tabbit">Tabbit（Cookie）</button>
-      <button class="tab" data-tab="workbuddy_ai">WorkBuddy AI（国际版）</button>
-    </div>
-
-    <div class="tabpanes">
-
-    <!-- WorkBuddy：短信两步登录 -->
-    <div class="tabpane" data-pane="workbuddy">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：❌</div><div><b>其他</b>：支持批量添加</div></div>
-      <div class="field">
-        <label>手机号</label>
-        <input id="wbPhone" inputmode="numeric" autocomplete="off" placeholder="如 13800000000">
+  <div class="acc-dialog" id="accDialog" role="dialog" aria-modal="true" aria-labelledby="accTitle">
+    <header class="acc-header">
+      <div class="acc-header-t">
+        <span class="acc-header-ico">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6.6" cy="5" r="2.2"/><path d="M2.8 12.6c.4-2.3 1.8-3.6 3.8-3.6 1.2 0 2.2.4 2.9 1.2"/><path d="M12.4 6.8v3.4M10.7 8.5h3.4"/></svg>
+        </span>
+        <span class="acc-title" id="accTitle">添加账号</span>
       </div>
-      <button class="btn-main sm" id="wbSend">📩 发送验证码</button>
-      <div class="field" style="margin-top:12px">
-        <label>短信验证码（手机收到的 6 位数字）</label>
-        <input id="wbCode" inputmode="numeric" autocomplete="off" placeholder="填到这里">
-      </div>
-      <button class="btn-main sm" id="wbLogin">🔑 登录并保存</button>
-
-      <div class="batch-toggle"><label><input type="checkbox" id="wbBatchOn"> 批量模式（一次添加多个 WorkBuddy 账号）</label></div>
-      <div id="wbBatch" style="display:none">
-        <div class="field" style="margin-top:12px">
-          <label>手机号（每行一个）</label>
-          <textarea id="wbPhones" rows="4" placeholder="13800000000&#10;13900000000"></textarea>
+      <button type="button" class="acc-x" id="addClose" title="关闭" aria-label="关闭">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9"/></svg>
+      </button>
+    </header>
+    <div class="acc-body">
+      <aside class="acc-sidebar" id="addNav">
+        <div class="acc-search">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.4"/><path d="m10.6 10.6 3 3"/></svg>
+          <input id="addSearch" autocomplete="off" spellcheck="false" placeholder="搜索平台">
         </div>
-        <button class="btn-main sm" id="wbBatchSend">📩 批量发送验证码</button>
-        <div class="field" style="margin-top:12px">
-          <label>验证码（与上面顺序一一对应，每行一个）</label>
-          <textarea id="wbCodes" rows="4" placeholder="123456&#10;654321"></textarea>
+        <div class="acc-sidehead"><span>全部平台</span><span class="acc-count">· <span id="addCount">14</span></span></div>
+        <div class="acc-list" id="addList" role="tablist" aria-label="平台">
+        <button type="button" class="acc-item" data-tab="workbuddy" role="tab">
+          <span class="acc-item-ico" style="--pc:#635bff">WB</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">WorkBuddy</span><span class="acc-item-sub">短信</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="workbuddy_ai" role="tab">
+          <span class="acc-item-ico" style="--pc:#4f46e5">WB</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">WorkBuddy AI</span><span class="acc-item-sub">国际版</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="qoder" role="tab">
+          <span class="acc-item-ico" style="--pc:#7c3aed">Q</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">Qoder CN</span><span class="acc-item-sub">Credits</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="minimax" role="tab">
+          <span class="acc-item-ico" style="--pc:#0ea5e9">M</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">MiniMax</span><span class="acc-item-sub">Token</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="baidu_dumate" role="tab">
+          <span class="acc-item-ico" style="--pc:#0d9f6e">D</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">DuMate</span><span class="acc-item-sub">Cookie</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="doubao" role="tab">
+          <span class="acc-item-ico" style="--pc:#06b6d4">豆</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">豆包</span><span class="acc-item-sub">Cookie</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="trae" role="tab">
+          <span class="acc-item-ico" style="--pc:#3355e8">T</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">Trae</span><span class="acc-item-sub">积分</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="zcode" role="tab">
+          <span class="acc-item-ico" style="--pc:#0f766e">Z</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">ZCode</span><span class="acc-item-sub">z.ai</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="codearts" role="tab">
+          <span class="acc-item-ico" style="--pc:#0369a1">C</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">CodeArts Agent</span><span class="acc-item-sub">积分</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="lingxi" role="tab">
+          <span class="acc-item-ico" style="--pc:#e8574a">W</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">WPS 灵犀</span><span class="acc-item-sub">智点</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="officeace" role="tab">
+          <span class="acc-item-ico" style="--pc:#c2410c">O</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">OfficeACE</span><span class="acc-item-sub">华为云</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="qwenwork" role="tab">
+          <span class="acc-item-ico" style="--pc:#2f6fed">千</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">千问办公</span><span class="acc-item-sub">积分</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="raccoon" role="tab">
+          <span class="acc-item-ico" style="--pc:#0891b2">小</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">商汤小浣熊</span><span class="acc-item-sub">积分</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
+        <button type="button" class="acc-item" data-tab="tabbit" role="tab">
+          <span class="acc-item-ico" style="--pc:#b45309">T</span>
+          <span class="acc-item-txt"><span class="acc-item-nm">Tabbit</span><span class="acc-item-sub">Cookie</span></span>
+          <span class="acc-item-chk" aria-hidden="true"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3.4 8.4 3 3 6.2-7.2"/></svg></span>
+        </button>
         </div>
-        <button class="btn-main sm" id="wbBatchLogin">🔑 批量登录并保存</button>
-      </div>
-    </div>
-
-    <!-- MiniMax：手机号验证码直登 / 本地导入 -->
-    <div class="tabpane" data-pane="minimax" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：❌</div><div><b>其他</b>：Token 从客户端导入</div></div>
-      <div class="field">
-        <label>备注名（可选，留空用客户端默认名；多账号导入时作为前缀）</label>
-        <input id="mmName" autocomplete="off" placeholder="如 minimax_alpha">
-      </div>
-      <div class="field">
-        <label>手机号</label>
-        <input id="mmPhone" autocomplete="off" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
-      </div>
-      <button class="btn-main sm" id="mmSms"
-        style="background:linear-gradient(135deg,#7c3aed,#a78bfa);box-shadow:0 4px 14px rgba(124,58,237,.28)">
-        📩 发送验证码</button>
-      <div id="mmSmsTxt" style="display:none;margin-top:8px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-      <div class="field" style="margin-top:12px">
-        <label>短信验证码（手机收到的数字）</label>
-        <input id="mmCode" autocomplete="off" inputmode="numeric" maxlength="8" placeholder="填到这里">
-      </div>
-      <button class="btn-main sm" id="mmCodeGo"
-        style="background:linear-gradient(135deg,#059669,#34d399);box-shadow:0 4px 14px rgba(5,150,105,.25)">
-        🔑 登录并保存</button>
-      <span id="mmSmsLeft" style="font-size:var(--fs-aux);color:var(--muted);margin-left:8px"></span>
-      <hr style="border:0;border-top:1px dashed var(--line);margin:16px 0">
-      <button class="btn-main sm" id="mmImport"
-        style="background:linear-gradient(135deg,#0ea5e9,#38bdf8);box-shadow:0 4px 14px rgba(14,165,233,.28)">
-        📱 从本地客户端导入（已装桌面端时用）</button>
-    </div>
-
-    <!-- DuMate（百度搭子）：网页验证码直登 / 本地客户端导入 -->
-    <div class="tabpane" data-pane="baidu_dumate" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：❌</div><div><b>其他</b>：支持每日抽奖</div></div>
-      <div class="field">
-        <label>备注名（可选，留空用登录账号昵称）</label>
-        <input id="dmName" autocomplete="off" placeholder="如 搭子·A">
-      </div>
-      <div class="field">
-        <label>手机号（百度账号）</label>
-        <input id="dmPhone" autocomplete="off" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
-      </div>
-      <button class="btn-main sm" id="dmSms"
-        style="background:linear-gradient(135deg,#0d9f6e,#34d399);box-shadow:0 4px 14px rgba(13,159,110,.28)">
-        📩 发送验证码</button>
-      <div id="dmSmsTxt" style="display:none;margin-top:8px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-      <div class="field" style="margin-top:12px">
-        <label>短信验证码（手机收到的数字）</label>
-        <input id="dmCode" autocomplete="off" inputmode="numeric" maxlength="8" placeholder="填到这里">
-      </div>
-      <button class="btn-main sm" id="dmCodeGo"
-        style="background:linear-gradient(135deg,#059669,#34d399);box-shadow:0 4px 14px rgba(5,150,105,.25)">
-        🔑 登录并保存</button>
-      <span id="dmSmsLeft" style="font-size:var(--fs-aux);color:var(--muted);margin-left:8px"></span>
-      <hr style="border:0;border-top:1px dashed var(--line);margin:16px 0">
-      <button class="btn-main sm" id="dmImport"
-        style="background:linear-gradient(135deg,#0d9f6e,#34d399);box-shadow:0 4px 14px rgba(13,159,110,.28)">
-        📱 从本地客户端导入（推荐）</button>
-    </div>
-
-    <!-- WPS 灵犀：从本地客户端解密 wps_sid -->
-    <div class="tabpane" data-pane="lingxi" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：❌</div><div><b>其他</b>：过期后重新导入</div></div>
-      <div class="field">
-        <label>备注名（可选，留空用客户端默认名；多账号导入时作为前缀）</label>
-        <input id="lxName" autocomplete="off" placeholder="如 灵犀·主号">
-      </div>
-      <!-- 灵犀网页短信直登：account.wps.cn 弹窗代点（与 WorkBuddy 同款两步式） -->
-      <div class="field">
-        <label>手机号（WPS 账号）</label>
-        <input id="lxPhone" autocomplete="off" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
-      </div>
-      <button class="btn-main sm" id="lxSms"
-        style="background:linear-gradient(135deg,#e8574a,#f78d7b);box-shadow:0 4px 14px rgba(232,87,74,.28)">
-        📩 发送验证码</button>
-      <div id="lxSmsTxt" style="display:none;margin-top:8px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-      <div class="field" style="margin-top:12px">
-        <label>短信验证码（手机收到的数字）</label>
-        <input id="lxCode" autocomplete="off" inputmode="numeric" maxlength="8" placeholder="填到这里">
-      </div>
-      <button class="btn-main sm" id="lxCodeGo"
-        style="background:linear-gradient(135deg,#059669,#34d399);box-shadow:0 4px 14px rgba(5,150,105,.25)">
-        🔑 登录并保存</button>
-      <span id="lxSmsLeft" style="font-size:var(--fs-aux);color:var(--muted);margin-left:8px"></span>
-      <!-- 本地客户端导入（放在账号登录区下面，避免手快点错；2026-10-13 用户反馈） -->
-      <button class="btn-main sm" id="lxImport"
-        style="background:linear-gradient(135deg,#e8574a,#f78d7b);box-shadow:0 4px 14px rgba(232,87,74,.28)">
-        📱 从本地客户端导入</button>
-    </div>
-
-    <!-- Trae：从本地客户端解密登录态 -->
-    <div class="tabpane" data-pane="trae" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：✅ 偶发</div><div><b>其他</b>：积分制 · 设备绑定 · 签到名额按<b>设备指纹</b>发放：每台设备每天仅 1 次，同机多账号只有 1 个能领，其余账号报「设备名额已被领取」属正常现象</div></div>
-      <div class="field">
-        <label>备注名（可选，留空用客户端默认名）</label>
-        <input id="trName" autocomplete="off" placeholder="如 Trae·主号">
-      </div>
-      <!-- Trae 手机号直登：OAuth PKCE + 随机回调端口（2026-10-08 接入，对齐客户端） -->
-      <div class="field">
-        <label>手机号（Trae 账号）</label>
-        <input id="trPhone" autocomplete="off" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
-      </div>
-      <button class="btn-main sm" id="trSms"
-        style="background:linear-gradient(135deg,#3355e8,#5b7cff);box-shadow:0 4px 14px rgba(51,85,232,.28)">
-        📩 发送验证码</button>
-      <div id="trSmsTxt" style="display:none;margin-top:8px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-      <div class="field" style="margin-top:12px">
-        <label>短信验证码（手机收到的数字）</label>
-        <input id="trCode" autocomplete="off" inputmode="numeric" maxlength="8" placeholder="填到这里">
-      </div>
-      <button class="btn-main sm" id="trCodeGo"
-        style="background:linear-gradient(135deg,#059669,#34d399);box-shadow:0 4px 14px rgba(5,150,105,.25)">
-        🔑 登录并保存</button>
-      <span id="trSmsLeft" style="font-size:var(--fs-aux);color:var(--muted);margin-left:8px"></span>
-
-      <hr style="border:0;border-top:1px dashed var(--line);margin:16px 0">
-      <button class="btn-main sm" id="trImport"
-        style="background:linear-gradient(135deg,#3355e8,#5b7cff);box-shadow:0 4px 14px rgba(51,85,232,.28)">
-        📱 从本地客户端导入（推荐）</button>
-    </div>
-
-    <!-- Qoder CN：从本地客户端解密 auth.v1.dat -->
-    <div class="tabpane" data-pane="qoder" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：❌</div><div><b>其他</b>：每日签到活动已下线（2026-11-24 核实），仅额度展示</div></div>
-      <div class="field">
-        <label>备注名（可选，留空用客户端默认名）</label>
-        <input id="qdName" autocomplete="off" placeholder="如 Qoder·主号">
-      </div>
-
-      <!-- Qoder 手机号直登：弹窗代点（阿里云登录，2026-10-08 实测 DOM） -->
-      <div class="field">
-        <label>手机号（阿里云账号）</label>
-        <input id="qdPhone" autocomplete="off" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
-      </div>
-      <button class="btn-main sm" id="qdSms"
-        style="background:linear-gradient(135deg,#7c3aed,#a78bfa);box-shadow:0 4px 14px rgba(124,58,237,.28)">
-        📩 发送验证码</button>
-      <div id="qdSmsTxt" style="display:none;margin-top:8px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-      <div class="field" style="margin-top:12px">
-        <label>短信验证码（手机收到的数字）</label>
-        <input id="qdCode" autocomplete="off" inputmode="numeric" maxlength="8" placeholder="填到这里">
-      </div>
-      <button class="btn-main sm" id="qdCodeGo"
-        style="background:linear-gradient(135deg,#059669,#34d399);box-shadow:0 4px 14px rgba(5,150,105,.25)">
-        🔑 登录并保存</button>
-      <span id="qdSmsLeft" style="font-size:var(--fs-aux);color:var(--muted);margin-left:8px"></span>
-
-      <hr style="border:0;border-top:1px dashed var(--line);margin:16px 0">
-      <button class="btn-main sm" id="qdImport"
-        style="background:linear-gradient(135deg,#7c3aed,#a78bfa);box-shadow:0 4px 14px rgba(124,58,237,.28)">
-        📱 从本地客户端导入（推荐）</button>
-    </div>
-
-    <!-- ZCode（z.ai） -->
-    <div class="tabpane" data-pane="zcode" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：❌</div><div><b>其他</b>：赠额不定时发放</div></div>
-      <div class="field">
-        <label>备注名（可选，留空用客户端默认名）</label>
-        <input id="zcName" autocomplete="off" placeholder="如 ZCode·主号">
-      </div>
-      <div class="field">
-        <label>登录通道</label>
-        <select id="zcSub" style="width:100%">
-          <option value="zai">Z.ai 账号（chat.z.ai）</option>
-          <option value="bigmodel">智谱 BigModel（bigmodel.cn）</option>
-        </select>
-      </div>
-      <!-- ZCode 手机号直登：cli/init 流 + 弹窗代点（2026-10-08 侦察实测 DOM） -->
-      <div class="field">
-        <label>手机号</label>
-        <input id="zcPhone" autocomplete="off" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
-      </div>
-      <button class="btn-main sm" id="zcSms"
-        style="background:linear-gradient(135deg,#7c3aed,#a78bfa);box-shadow:0 4px 14px rgba(124,58,237,.28)">
-        📩 发送验证码</button>
-      <div id="zcSmsTxt" style="display:none;margin-top:8px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-      <div class="field" style="margin-top:12px">
-        <label>短信验证码（手机收到的数字）</label>
-        <input id="zcCode" autocomplete="off" inputmode="numeric" maxlength="8" placeholder="填到这里">
-      </div>
-      <button class="btn-main sm" id="zcCodeGo"
-        style="background:linear-gradient(135deg,#059669,#34d399);box-shadow:0 4px 14px rgba(5,150,105,.25)">
-        🔑 登录并保存</button>
-      <span id="zcSmsLeft" style="font-size:var(--fs-aux);color:var(--muted);margin-left:8px"></span>
-      <button class="btn-main sm" id="zcOauth"
-        style="background:linear-gradient(135deg,#64748b,#94a3b8);box-shadow:none">
-        🔗 备用：打开授权网页手动登录</button>
-      <div id="zcOauthBox" style="display:none;margin-top:10px;padding:12px 13px;border:1px solid var(--line);border-radius:10px;background:var(--bg)">
-        <div id="zcOauthTxt" style="font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-        <div style="margin-top:9px">
-          <a id="zcOauthLink" href="#" target="_blank" rel="noopener"
-             style="display:inline-flex;align-items:center;gap:5px;padding:7px 13px;border-radius:9px;
-                    border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:var(--fs-aux);
-                    font-weight:600;text-decoration:none">🔗 打开授权网页（没自动弹出就点这里）</a>
+      </aside>
+      <section class="acc-content" id="accContent">
+        <button type="button" class="acc-back" id="accBack" aria-label="返回平台列表">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 3.4 5 8l4.8 4.6"/></svg>
+          <span>平台列表</span>
+        </button>
+        <div class="acc-pane" id="accPane">
+      <div class="acc-platform" data-acc="workbuddy">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#635bff">WB</span>
+          <div class="acc-ptxt"><div class="acc-pname">WorkBuddy</div><div class="acc-pkind">短信 · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v ok">无需滑块</span></span>
+        </div>
+        <div class="acc-note">支持批量添加</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="wbName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="wbName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="sms" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.8" width="10" height="12.4" rx="2"/><path d="M6.4 4.4h3.2M6.8 11.2h2.4"/></svg></span>
+              <span class="mode-txt">短信登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="workbuddy">
+          <!--FORM:workbuddy-->
         </div>
       </div>
-      <hr style="border:0;border-top:1px dashed var(--line);margin:16px 0">
-      <button class="btn-main sm" id="zcImport"
-        style="background:linear-gradient(135deg,#0f766e,#2dd4bf);box-shadow:0 4px 14px rgba(15,118,110,.28)">
-        📱 从本地客户端导入（推荐）</button>
+      <div class="acc-platform" data-acc="workbuddy_ai">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#4f46e5">WB</span>
+          <div class="acc-ptxt"><div class="acc-pname">WorkBuddy AI</div><div class="acc-pkind">国际版 · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v ok">无需滑块</span></span>
+        </div>
+        <div class="acc-note">国际版无签到</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="wbaName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="wbaName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="web" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M2.4 8h11.2M8 2.4c1.6 1.6 2.4 3.4 2.4 5.6S9.6 12 8 13.6C6.4 12 5.6 10.2 5.6 8S6.4 4 8 2.4Z"/></svg></span>
+              <span class="mode-txt">网页登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="local" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="workbuddy_ai">
+          <!--FORM:workbuddy_ai-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="qoder">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#7c3aed">Q</span>
+          <div class="acc-ptxt"><div class="acc-pname">Qoder CN</div><div class="acc-pkind">Credits · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v ok">无需滑块</span></span>
+        </div>
+        <div class="acc-note">每日签到活动已下线，仅额度展示</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="qdName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="qdName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="sms" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.8" width="10" height="12.4" rx="2"/><path d="M6.4 4.4h3.2M6.8 11.2h2.4"/></svg></span>
+              <span class="mode-txt">短信登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="local" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="qoder">
+          <!--FORM:qoder-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="minimax">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#0ea5e9">M</span>
+          <div class="acc-ptxt"><div class="acc-pname">MiniMax</div><div class="acc-pkind">Token · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v ok">无需滑块</span></span>
+        </div>
+        <div class="acc-note">Token 从客户端导入</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="mmName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="mmName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="sms" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.8" width="10" height="12.4" rx="2"/><path d="M6.4 4.4h3.2M6.8 11.2h2.4"/></svg></span>
+              <span class="mode-txt">短信登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="local" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="minimax">
+          <!--FORM:minimax-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="baidu_dumate">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#0d9f6e">D</span>
+          <div class="acc-ptxt"><div class="acc-pname">DuMate</div><div class="acc-pkind">Cookie · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v ok">无需滑块</span></span>
+        </div>
+        <div class="acc-note">支持每日抽奖</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="dmName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="dmName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="sms" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.8" width="10" height="12.4" rx="2"/><path d="M6.4 4.4h3.2M6.8 11.2h2.4"/></svg></span>
+              <span class="mode-txt">短信登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="local" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="baidu_dumate">
+          <!--FORM:baidu_dumate-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="doubao">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#06b6d4">豆</span>
+          <div class="acc-ptxt"><div class="acc-pname">豆包</div><div class="acc-pkind">Cookie · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v no">不适用</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v ok">无需滑块</span></span>
+        </div>
+        <div class="acc-note">签到须在豆包电脑版内领取，看板只精确读状态、不代签</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="dbName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="dbName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="cookie" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 9.4a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.8.8"/><path d="M9.4 6.6a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l-.8-.8"/></svg></span>
+              <span class="mode-txt">Cookie</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="web" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M2.4 8h11.2M8 2.4c1.6 1.6 2.4 3.4 2.4 5.6S9.6 12 8 13.6C6.4 12 5.6 10.2 5.6 8S6.4 4 8 2.4Z"/></svg></span>
+              <span class="mode-txt">网页登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="local" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="doubao">
+          <!--FORM:doubao-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="trae">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#3355e8">T</span>
+          <div class="acc-ptxt"><div class="acc-pname">Trae</div><div class="acc-pkind">积分 · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v warn">偶发滑块</span></span>
+        </div>
+        <div class="acc-note">积分制 · 设备绑定 · 签到名额按设备指纹发放</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="trName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="trName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="sms" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.8" width="10" height="12.4" rx="2"/><path d="M6.4 4.4h3.2M6.8 11.2h2.4"/></svg></span>
+              <span class="mode-txt">短信登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="local" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="trae">
+          <!--FORM:trae-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="zcode">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#0f766e">Z</span>
+          <div class="acc-ptxt"><div class="acc-pname">ZCode</div><div class="acc-pkind">z.ai · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v ok">无需滑块</span></span>
+        </div>
+        <div class="acc-note">赠额不定时发放</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="zcName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="zcName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="sms" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.8" width="10" height="12.4" rx="2"/><path d="M6.4 4.4h3.2M6.8 11.2h2.4"/></svg></span>
+              <span class="mode-txt">短信登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="web" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M2.4 8h11.2M8 2.4c1.6 1.6 2.4 3.4 2.4 5.6S9.6 12 8 13.6C6.4 12 5.6 10.2 5.6 8S6.4 4 8 2.4Z"/></svg></span>
+              <span class="mode-txt">网页授权</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="local" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="zcode">
+          <!--FORM:zcode-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="codearts">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#0369a1">C</span>
+          <div class="acc-ptxt"><div class="acc-pname">CodeArts Agent</div><div class="acc-pkind">积分 · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v ok">无需滑块</span></span>
+        </div>
+        <div class="acc-note">导入号需短信重登一次；支持永久 AK/SK 免重登</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="caName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="caName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="sms" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.8" width="10" height="12.4" rx="2"/><path d="M6.4 4.4h3.2M6.8 11.2h2.4"/></svg></span>
+              <span class="mode-txt">短信登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="local" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="codearts">
+          <!--FORM:codearts-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="lingxi">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#e8574a">W</span>
+          <div class="acc-ptxt"><div class="acc-pname">WPS 灵犀</div><div class="acc-pkind">智点 · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v ok">无需滑块</span></span>
+        </div>
+        <div class="acc-note">过期后重新导入</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="lxName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="lxName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="sms" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.8" width="10" height="12.4" rx="2"/><path d="M6.4 4.4h3.2M6.8 11.2h2.4"/></svg></span>
+              <span class="mode-txt">短信登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="local" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="lingxi">
+          <!--FORM:lingxi-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="officeace">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#c2410c">O</span>
+          <div class="acc-ptxt"><div class="acc-pname">OfficeACE</div><div class="acc-pkind">华为云 · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v ok">无需滑块</span></span>
+        </div>
+        <div class="acc-note">支持永久 AK/SK（临时票 2 小时过期自动续）</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="oaName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="oaName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="sms" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.8" width="10" height="12.4" rx="2"/><path d="M6.4 4.4h3.2M6.8 11.2h2.4"/></svg></span>
+              <span class="mode-txt">短信登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="local" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="officeace">
+          <!--FORM:officeace-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="qwenwork">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#2f6fed">千</span>
+          <div class="acc-ptxt"><div class="acc-pname">千问办公</div><div class="acc-pkind">积分 · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v warn">偶发滑块</span></span>
+        </div>
+        <div class="acc-note">积分制，每月赠送积分；签名依赖客户端 wasm</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="qwName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="qwName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="sms" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.8" width="10" height="12.4" rx="2"/><path d="M6.4 4.4h3.2M6.8 11.2h2.4"/></svg></span>
+              <span class="mode-txt">短信登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="local" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="cookie" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 9.4a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.8.8"/><path d="M9.4 6.6a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l-.8-.8"/></svg></span>
+              <span class="mode-txt">Token</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="qwenwork">
+          <!--FORM:qwenwork-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="raccoon">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#0891b2">小</span>
+          <div class="acc-ptxt"><div class="acc-pname">商汤小浣熊</div><div class="acc-pkind">积分 · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v ok">自动续期</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v warn">需滑块</span></span>
+        </div>
+        <div class="acc-note">每日积分需网页端领取并过阿里云滑块</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="rcName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="rcName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="sms" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.8" width="10" height="12.4" rx="2"/><path d="M6.4 4.4h3.2M6.8 11.2h2.4"/></svg></span>
+              <span class="mode-txt">密码登录</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="cookie" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 9.4a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.8.8"/><path d="M9.4 6.6a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l-.8-.8"/></svg></span>
+              <span class="mode-txt">Token</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="raccoon">
+          <!--FORM:raccoon-->
+        </div>
+      </div>
+      <div class="acc-platform" data-acc="tabbit">
+        <div class="acc-ptop">
+          <span class="acc-pico" style="--pc:#b45309">T</span>
+          <div class="acc-ptxt"><div class="acc-pname">Tabbit</div><div class="acc-pkind">Cookie · 添加平台账号</div></div>
+        </div>
+        <div class="acc-meta">
+          <span class="acc-meta-item"><span class="acc-meta-k">自动续期</span><span class="acc-meta-v warn">需重新导入</span></span>
+          <span class="acc-meta-item"><span class="acc-meta-k">滑块验证</span><span class="acc-meta-v ok">无需滑块</span></span>
+        </div>
+        <div class="acc-note">登录态是浏览器 Cookie（JWT），每次导入身份不变</div>
+        <div class="acc-field acc-namefield">
+          <div class="acc-label"><label for="tbName">账号备注</label><span class="acc-opt">选填</span></div>
+          <input id="tbName" class="acc-input" autocomplete="off" placeholder="留空时自动使用账号信息命名">
+        </div>
+        <div class="acc-field">
+          <div class="acc-label"><span>接入方式</span></div>
+          <div class="mode-group" role="radiogroup" aria-label="接入方式">
+            <button type="button" class="mode-opt on" data-mode="local" role="radio" aria-checked="true">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.6" width="12" height="8" rx="1.6"/><path d="M5.2 13.4h5.6M8 10.6v2.8"/></svg></span>
+              <span class="mode-txt">本地导入</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="mode-opt" data-mode="cookie" role="radio" aria-checked="false">
+              <span class="mode-ico"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.6 9.4a2.6 2.6 0 0 0 3.7 0l2-2a2.6 2.6 0 0 0-3.7-3.7l-.8.8"/><path d="M9.4 6.6a2.6 2.6 0 0 0-3.7 0l-2 2a2.6 2.6 0 0 0 3.7 3.7l-.8-.8"/></svg></span>
+              <span class="mode-txt">Cookie</span>
+              <span class="mode-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+        <div class="acc-form" data-form="tabbit">
+          <!--FORM:tabbit-->
+        </div>
+      </div>
+        </div>
+        <div class="acc-footmsg" id="addMsg" hidden></div>
+      </section>
     </div>
-
-    <!-- CodeArts Agent（码道） -->
-    <div class="tabpane" data-pane="codearts" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：❌</div><div><b>其他</b>：导入号需短信重登一次；支持永久 AK/SK 免重登<span class="qhelp" data-help="aksk">?</span></div></div>
-      <div class="field">
-        <label>备注名（可选，留空用客户端默认名）</label>
-        <input id="caName" autocomplete="off" placeholder="如 CodeArts·主号">
-      </div>
-      <!-- CodeArts 手机号直登：自建 OAuth 会话（DPoP），refresh 归看板独享（2026-10-08 接入） -->
-      <div class="field">
-        <label>手机号（华为云账号）</label>
-        <input id="caPhone" autocomplete="off" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
-      </div>
-      <button class="btn-main sm" id="caSms"
-        style="background:linear-gradient(135deg,#0369a1,#38bdf8);box-shadow:0 4px 14px rgba(3,105,161,.28)">
-        📩 发送验证码</button>
-      <div id="caSmsTxt" style="display:none;margin-top:8px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-      <div class="field" style="margin-top:12px">
-        <label>短信验证码（手机收到的数字）</label>
-        <input id="caCode" autocomplete="off" inputmode="numeric" maxlength="8" placeholder="填到这里">
-      </div>
-      <button class="btn-main sm" id="caCodeGo"
-        style="background:linear-gradient(135deg,#059669,#34d399);box-shadow:0 4px 14px rgba(5,150,105,.25)">
-        🔑 登录并保存</button>
-      <span id="caSmsLeft" style="font-size:var(--fs-aux);color:var(--muted);margin-left:8px"></span>
-
-      <hr style="border:0;border-top:1px dashed var(--line);margin:16px 0">
-      <button class="btn-main sm" id="caImport"
-        style="background:linear-gradient(135deg,#0369a1,#38bdf8);box-shadow:0 4px 14px rgba(3,105,161,.28)">
-        📱 从本地客户端导入（推荐）</button>
-    </div>
-
-    <!-- OfficeACE（华为云 AgentArts） -->
-    <div class="tabpane" data-pane="officeace" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：❌</div><div><b>其他</b>：支持永久 AK/SK（免客户端、免每日短信；临时票 2 小时过期则后台自动续）<span class="qhelp" data-help="aksk">?</span></div></div>
-      <div class="field">
-        <label>备注名（可选，留空用客户端默认名）</label>
-        <input id="oaName" autocomplete="off" placeholder="如 OfficeACE·主号">
-      </div>
-      <!-- OfficeACE 手机号直登：驱动桌面端本地 API（127.0.0.1:3004）完成华为云登录 -->
-      <div class="field">
-        <label>手机号（华为云账号）</label>
-        <input id="oaPhone" autocomplete="off" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
-      </div>
-      <button class="btn-main sm" id="oaSms"
-        style="background:linear-gradient(135deg,#c2410c,#fb923c);box-shadow:0 4px 14px rgba(194,65,12,.28)">
-        📩 发送验证码</button>
-      <button class="btn-ghost" id="oaLaunch" style="margin-top:8px;width:100%">
-        🚀 启动 OfficeACE 客户端</button>
-      <div id="oaSmsTxt" style="display:none;margin-top:8px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-      <div class="field" style="margin-top:12px">
-        <label>短信验证码（手机收到的数字）</label>
-        <input id="oaCode" autocomplete="off" inputmode="numeric" maxlength="8" placeholder="填到这里">
-      </div>
-      <button class="btn-main sm" id="oaCodeGo"
-        style="background:linear-gradient(135deg,#059669,#34d399);box-shadow:0 4px 14px rgba(5,150,105,.25)">
-        🔑 登录并保存</button>
-      <span id="oaSmsLeft" style="font-size:var(--fs-aux);color:var(--muted);margin-left:8px"></span>
-
-      <hr style="border:0;border-top:1px dashed var(--line);margin:16px 0">
-      <button class="btn-main sm" id="oaImport"
-        style="background:linear-gradient(135deg,#c2410c,#fb923c);box-shadow:0 4px 14px rgba(194,65,12,.28)">
-        📱 从本地客户端导入（推荐）</button>
-    </div>
-
-
-    <!-- 豆包：三种添加方式 —— 本地客户端导入（推荐，零操作） / 网页登录自动抓 / 手动粘贴 -->
-    <div class="tabpane" data-pane="doubao" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：❌</div><div><b>是否需要滑块</b>：❌</div><div><b>其他</b>：额度以活动页为准</div>
-  <div style="margin-top:4px"><b>签到方式</b>：状态精确读取（v3/detail + 按账号派生的 19 位设备指纹），<b>领取须在豆包电脑版点「免费用豆包工作 → 每日签到」</b>——网页/接口直连领取已被上游限死在客户端上下文（实测未签号恒 710010702、claim 端点只回「确认中」，社区同结论），看板不代签、不重试</div></div>
-      <div class="field">
-        <label>备注名（可选，留空自动命名）</label>
-        <input id="dbName" autocomplete="off" placeholder="如 豆包·主号">
-      </div>
-      <div class="field">
-        <label>Cookie（浏览器 F12 → 应用/存储 → Cookie → www.doubao.com，整条复制）</label>
-        <textarea id="dbCookie" rows="4" placeholder="name=value; name2=value2; …（须含 sessionid 登录态）"></textarea>
-      </div>
-      <div class="field">
-        <label>签到活动码（可选，留空自动获取）</label>
-        <input id="dbCode" autocomplete="off" placeholder="campaign_group_code，一般不用填">
-      </div>
-      <button class="btn-main sm" id="dbSave"
-        style="background:linear-gradient(135deg,#06b6d4,#22d3ee);box-shadow:0 4px 14px rgba(6,182,212,.28)">
-        💾 保存 Cookie</button>
-      <button class="btn-main sm" id="dbImport"
-        style="background:linear-gradient(135deg,#c2410c,#fb923c);box-shadow:0 4px 14px rgba(194,65,12,.28);margin-top:8px">
-        📱 从本地客户端导入（推荐）</button>
-      <button class="btn-main sm" id="dbWebLogin"
-        style="background:linear-gradient(135deg,#0891b2,#06b6d4);box-shadow:0 4px 14px rgba(8,145,178,.28);margin-top:8px">
-        🌐 网页登录（弹浏览器，你手动登录）</button>
-      <div id="dbWebTxt" style="display:none;margin-top:8px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-    </div>
-
-    <!-- 千问办公（QwenWork CN）：本机客户端凭据解密 + 积分制 -->
-    <div class="tabpane" data-pane="qwenwork" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：⚠ 偶发（阿里云风控）</div><div><b>其他</b>：积分制，<b>每月赠送积分</b>（月度额度，非每日签到；服务端自动发放，无领取接口）；签名依赖客户端 wasm</div></div>
-      <div class="field">
-        <label>备注名（可选，留空用客户端默认名）</label>
-        <input id="qwName" autocomplete="off" placeholder="如 千问办公·主号">
-      </div>
-      <!-- 千问办公手机号直登：OAuth 授权码 + PKCE + 本地随机回调端口（2026-12-01 接入） -->
-      <div class="field">
-        <label>手机号（千问办公账号，未注册会自动注册）</label>
-        <input id="qwPhone" autocomplete="off" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
-      </div>
-      <button class="btn-main sm" id="qwSms"
-        style="background:linear-gradient(135deg,#0f766e,#34d399);box-shadow:0 4px 14px rgba(15,118,110,.25)">
-        📩 发送验证码</button>
-      <div id="qwSmsTxt" style="display:none;margin-top:8px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-      <div class="field" style="margin-top:12px">
-        <label>短信验证码（手机收到的数字）</label>
-        <input id="qwCode" autocomplete="off" inputmode="numeric" maxlength="8" placeholder="填到这里">
-      </div>
-      <button class="btn-main sm" id="qwCodeGo"
-        style="background:linear-gradient(135deg,#059669,#34d399);box-shadow:0 4px 14px rgba(5,150,105,.25)">
-        🔑 登录并保存</button>
-      <span id="qwSmsLeft" style="font-size:var(--fs-aux);color:var(--muted);margin-left:8px"></span>
-
-      <hr style="border:0;border-top:1px dashed var(--line);margin:16px 0">
-      <button class="btn-main sm" id="qwImport"
-        style="background:linear-gradient(135deg,#2f6fed,#60a5fa);box-shadow:0 4px 14px rgba(47,111,237,.28)">
-        📱 从本地客户端导入（推荐）</button>
-      <div class="field" style="margin-top:12px">
-        <label>或手动粘贴 access token（JWT，eyJ 开头；一般不用填）</label>
-        <textarea id="qwToken" rows="3" placeholder="eyJhbGciOiJIUzI1NiIs…（仅用于导入失败时兜底）"></textarea>
-      </div>
-      <button class="btn-ghost" id="qwSave" style="margin-top:8px;width:100%">
-        💾 保存 token</button>
-      <div id="qwTxt" style="display:none;margin-top:10px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-    </div>
-
-    <!-- 商汤小浣熊（xiaohuanxiong.com）：手机号+密码登录（可粘贴 token 兜底） -->
-    <div class="tabpane" data-pane="raccoon" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：⚠ 签到领取需（阿里云）</div><div><b>其他</b>：每日积分需网页端领取并过阿里云滑块；卡片里点「🤖 一键签到」会拉起浏览器（已注入登录态）自动点「领取积分」并按拟人轨迹拖滑块，失败则窗口留给手动拖</div></div>
-      <div class="field">
-        <label>备注名（可选，留空用「小浣熊·手机号」）</label>
-        <input id="rcName" autocomplete="off" placeholder="如 小浣熊·主号">
-      </div>
-      <div class="field">
-        <label>手机号（小浣熊账号）</label>
-        <input id="rcPhone" autocomplete="off" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
-      </div>
-      <div class="field">
-        <label>密码（≥8 位；用于换取网页会话并在过期后自动重登）</label>
-        <input id="rcPwd" type="password" autocomplete="off" placeholder="账号密码">
-      </div>
-      <button class="btn-main sm" id="rcLogin"
-        style="background:linear-gradient(135deg,#0f766e,#14b8a6);box-shadow:0 4px 14px rgba(15,118,110,.25)">
-        🔑 登录并保存</button>
-      <div id="rcTxt" style="display:none;margin-top:10px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-
-      <hr style="border:0;border-top:1px dashed var(--line);margin:16px 0">
-      <div class="field">
-        <label>或手动粘贴 access token（JWT，eyJ 开头；仅导入失败时兜底）</label>
-        <textarea id="rcToken" rows="3" placeholder="eyJhbGciOiJIUzI1NiIs…"></textarea>
-      </div>
-      <button class="btn-ghost" id="rcSave" style="margin-top:8px;width:100%">
-        💾 保存 token</button>
-    </div>
-
-    <!-- Tabbit：AI 浏览器（Cookie 登录态 + 会员周期用量；无密码登录，只能导入 Cookie） -->
-    <div class="tabpane" data-pane="tabbit" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：⚠ 需重新导入</div><div><b>是否需要滑块</b>：❌</div><div><b>其他</b>：登录态是浏览器 Cookie（JWT），<b>每次导入身份不变</b>；有每日签到</div></div>
-      <div class="field">
-        <label>版本 / 站点</label>
-        <select id="tbBase">
-          <option value="dom">国内版（web.tabbit.com）</option>
-          <option value="intl">国际版（web.tabbit.ai）</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>备注名（可选，留空用「Tabbit·国内版」）</label>
-        <input id="tbName" autocomplete="off" placeholder="如 Tabbit·主号">
-      </div>
-      <button class="btn-main sm" id="tbImport"
-        style="background:linear-gradient(135deg,#b45309,#f59e0b);box-shadow:0 4px 14px rgba(180,83,9,.28)">
-        🧭 从本地客户端导入（推荐）</button>
-      <div id="tbTxt" style="display:none;margin-top:10px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-
-      <hr style="border:0;border-top:1px dashed var(--line);margin:16px 0">
-      <div class="field">
-        <label>备用：手动粘贴 Cookie（浏览器 F12 → 应用/存储 → Cookie → web.tabbit.com，整条复制）</label>
-        <textarea id="tbCookie" rows="3" placeholder="a=1; b=2; token=eyJ…（须含登录 JWT）"></textarea>
-      </div>
-      <button class="btn-ghost" id="tbSave" style="margin-top:8px;width:100%">
-        💾 保存 Cookie</button>
-    </div>
-
-    <!-- WorkBuddy AI（国际版）：网页 OAuth 登录（Google / GitHub / X） -->
-    <div class="tabpane" data-pane="workbuddy_ai" style="display:none">
-  <div class="hint-sm hint3"><div><b>是否自动续期</b>：✅</div><div><b>是否需要滑块</b>：❌</div><div><b>其他</b>：国际版无签到</div></div>
-      <div class="field">
-        <label>备注名（可选，留空按邮箱自动命名）</label>
-        <input id="wbaName" autocomplete="off" placeholder="如 WB国际·主号">
-      </div>
-      <button class="btn-main sm" id="wbaLogin"
-        style="background:linear-gradient(135deg,#4f46e5,#818cf8);box-shadow:0 4px 14px rgba(79,70,229,.28)">
-        🌐 网页登录（Google / GitHub / X）</button>
-      <div id="wbaTxt" style="display:none;margin-top:8px;font-size:var(--fs-aux);color:var(--ink2);line-height:1.6"></div>
-
-      <hr style="border:0;border-top:1px dashed var(--line);margin:16px 0">
-      <button class="btn-main sm" id="wbaImport"
-        style="background:linear-gradient(135deg,#4338ca,#6366f1);box-shadow:0 4px 14px rgba(67,56,202,.25)">
-        📱 从本地客户端导入</button>
-    </div>
-
-    </div><!-- /.tabpanes -->
-
-    <div class="addmsg" id="addMsg"></div>
+    <footer class="acc-footer">
+      <span class="acc-foot-left"><span class="acc-foot-dot"></span>账号凭据管理</span>
+      <span class="acc-foot-acts">
+        <button type="button" class="acc-btn ghost" id="accCancel">取消</button>
+        <button type="button" class="acc-btn primary" id="accSubmit">添加账号</button>
+      </span>
+    </footer>
   </div>
 </div>
 
@@ -2264,41 +2584,6 @@ const ico = (name, sz) => {
   set("proxyRefreshBtn", '<span class="rb-ico">' + ICONS.refresh + '</span>刷新');
   set("provRefresh", ico("refresh") + "刷新额度");
   set("provApiBtn", ICONS.plug + "接入信息");
-  const t1 = document.querySelector("#addMask .mtitle");
-  if (t1) t1.innerHTML = ico("plus") + "添加账号";
-})();
-
-/* 添加账号：常用平台平铺（WorkBuddy 国内/国际、Qoder），其余收进标题栏「更多」下拉
-   —— 下拉挂在 modal-head 右侧固定位置（第一版放标签行里曾被换行挤出可视区） */
-(function initMoreMenu(){
-  const tabs = document.querySelector("#addMask .tabs");
-  const head = document.querySelector("#addMask .modal-head");
-  if(!tabs || !head) return;
-  const keep = new Set(["workbuddy", "workbuddy_ai", "qoder"]);
-  tabs.querySelectorAll(".tabsep").forEach(s=>s.remove());   // 分类标题随平铺一起退役
-  const rest = [];
-  tabs.querySelectorAll(".tab").forEach(b=>{
-    if(!keep.has(b.dataset.tab)) rest.push(b);   // 移动节点，事件绑定保留
-  });
-  if(!rest.length) return;
-  const wrap = document.createElement("div");
-  wrap.className = "more-wrap";
-  wrap.innerHTML = '<button type="button" class="more-btn">更多<span class="mchev">▾</span></button>'
-                 + '<div class="more-panel" role="menu"></div>';
-  const panel = wrap.querySelector(".more-panel");
-  rest.forEach(b=>panel.appendChild(b));
-  head.querySelector(".x").before(wrap);
-  const sync = ()=>wrap.querySelector(".more-btn")
-      .classList.toggle("on", !!panel.querySelector(".tab.on"));
-  wrap.querySelector(".more-btn").addEventListener("click", e=>{
-    e.stopPropagation(); sync(); wrap.classList.toggle("open");
-  });
-  document.addEventListener("click", ()=>{ wrap.classList.remove("open"); sync(); });
-  panel.addEventListener("click", e=>{
-    const t = e.target.closest(".tab[data-tab]");
-    if(t) setTab(t.dataset.tab);   // 面板 tab 已移出 .tabs 容器，原全局接线够不到，需自行接线
-    wrap.classList.remove("open"); sync();
-  });
 })();
 
 /* 任务主元数据：全局任务条按各平台 TASKS 的并集动态生成 */
@@ -2350,11 +2635,14 @@ function _dsflashTierTag(c){
   const tier = c && c.tier ? String(c.tier) : "";
   const dl = (c && c.days_left != null) ? +c.days_left : null;
   const parts = [];
+  // 2026-12-22：优先级档序号（1=最优先：免费层/到期最近；故障时自动顺延到下一档）
+  const rk = (c && c.tier_rank) ? +c.tier_rank : 0;
+  if(rk > 0) parts.push("优先级" + rk);
   if(tier === "free") parts.push("免费层");
   if(dl != null) parts.push(dl <= 0 ? "今天到期" : (dl + "天后到期"));
   else if(tier === "paid") parts.push("积分");
   if(!parts.length) return "";
-  const cls = tier === "free" ? "tier-free" : "tier-paid";
+  const cls = (rk === 1 || tier === "free") ? "tier-free" : "tier-paid";
   return `<span class="dftier ${cls}">${esc(parts.join(" · "))}</span>`;
 }
 /* 「从本地客户端导入」失败提示里用到的桌面端名称 */
@@ -2367,9 +2655,12 @@ const PLAT_LOCAL_NAME = { workbuddy:"WorkBuddy", minimax:"MiniMax Code", baidu_d
 
 /* ── 平台展示顺序：原「编程/开发 · AI 助手 · 办公」分类已去掉（平铺不分区），
    只保留稳定排序；未登记的新平台自动排在最后 ── */
-const PLATFORM_ORDER = ["workbuddy","raccoon","officeace","codearts",
-                        "workbuddy_ai","lingxi","trae","minimax","baidu_dumate","doubao",
-                        "tabbit","qoder","zcode","qwenwork"];
+/* 2026-12-22 用户定案：平台看板的平台顺序必须与「添加账号」弹窗的左侧列表
+   从上到下完全一致（同源：`#addList .acc-item[data-tab]`）。改弹窗列表顺序时
+   这份数组要同步改，不能各排各的。 */
+const PLATFORM_ORDER = ["workbuddy","workbuddy_ai","qoder","minimax","baidu_dumate",
+                        "doubao","trae","zcode","codearts","lingxi","officeace",
+                        "qwenwork","raccoon","tabbit"];
 function orderedPids(plats){
   const ids = Object.keys(plats).filter(pid=>plats[pid].accounts && plats[pid].accounts.length);
   const head = PLATFORM_ORDER.filter(pid=>ids.includes(pid));
@@ -2689,6 +2980,11 @@ function miniTagHTML(a, pid){
     if(cs === "no_task") return `<span class="tag t-gray">— 无签到</span>`;
     return `<span class="tag t-orange">○ 未签</span>`;
   }
+  if(pid === "raccoon"){
+    // 小浣熊：未签＝今日积分尚未领取，文案标注领取方式（浏览器自动滑块）
+    if(a.signed_today) return `<span class="tag t-green">✓ 已签</span>`;
+    return `<span class="tag t-orange">○ 未签（自动滑块）</span>`;
+  }
   if(pid === "qoder"){
     const cc = (a.extra||{}).claimable_count;
     if(a.signed_today) return `<span class="tag t-green">✓ 已签</span>`;
@@ -2756,8 +3052,9 @@ function render(){
   Object.keys(plats).forEach(pid=>{
     (plats[pid].accounts||[]).forEach(a=>{
       // 千问办公无每日签到（每月赠送积分）→ 不计入签到分母，避免「今日未签」假计数；
-      // OfficeACE 未订购套餐的号签到必然 403，同样不计入（否则「今日已签到 x/y」永远差一个）。
-      if(pid !== "qwenwork" && !((a.extra||{}).not_subscribed)){
+      // OfficeACE 未订购套餐的号签到必然 403，同样不计入（否则「今日已签到 x/y」永远差一个）；
+      // 读取失败（ok=false）的号「未签」不可信，同样不进分母（否则一张红卡把汇总永远拉成未签）。
+      if(pid !== "qwenwork" && a.ok !== false && !((a.extra||{}).not_subscribed)){
         signable++;
         if(a.signed_today) signed++;
       }
@@ -2869,44 +3166,9 @@ function render(){
       runOne(b.dataset.act, b.dataset.platform, b.dataset.name);
     });
   });
-  /* 小浣熊「一键签到」：拉起浏览器 → 自动点「领取积分」→ 拟人拖阿里云滑块 →
-     校验结果；失败安静把窗口留给用户手动拖。前端轮询 /api/raccoon/claim_status。 */
-  $("#list").querySelectorAll("[data-manual-claim]").forEach(b=>{
-    b.addEventListener("click", async ev=>{
-      ev.stopPropagation();
-      const plat = b.dataset.manualClaim, nm = b.dataset.name;
-      if(!BACKEND_OK){ toast("未连接本地后端，请先运行「启动看板.bat」","err"); return; }
-      b.disabled = true; const oldTxt = b.textContent;
-      b.textContent = "正在启动…";
-      let jid = "";
-      try{
-        const r = await fetch("/api/raccoon/open_claim", {method:"POST",
-          headers:{"Content-Type":"application/json"}, body:JSON.stringify({name:nm, auto:true})});
-        const j = await r.json().catch(()=>({}));
-        if(!j.ok){ toast(j.msg||"启动失败","err"); b.disabled=false; b.textContent=oldTxt; return; }
-        jid = j.job || "";
-        toast(j.msg||"已启动一键签到","ok");
-      }catch(e){ toast("启动失败："+e.message,"err"); b.disabled=false; b.textContent=oldTxt; return; }
-      // 轮询作业进度（最迟 90s，作业本身含窗口保持 600s，但前端拿到结束态即止）
-      const t0 = Date.now();
-      let last = "";
-      while(jid && Date.now()-t0 < 90000){
-        await new Promise(res=>setTimeout(res, 900));
-        try{
-          const r = await fetch("/api/raccoon/claim_status?job="+encodeURIComponent(jid),{cache:"no-store"});
-          if(!r.ok) break;
-          const s = await r.json();
-          if(s.text && s.text !== last){ last = s.text; b.textContent = "🤖 "+s.text.slice(0,18); }
-          if(s.finished){
-            toast((s.ok?"✅ ":"⚠️ ")+(s.result||s.text||"一键签到结束"), s.ok?"ok":"err");
-            break;
-          }
-        }catch(e){ break; }
-      }
-      b.disabled = false; b.textContent = oldTxt;
-      load(false);
-    });
-  });
+  /* 2026-12-22：小浣熊「一键签到」专用按钮/专用接口已移除——签到统一走 /api/run
+     （tasks 任务层识别平台 browser_claim 后由统一通道拉起浏览器过滑块）。
+     这条独立按钮的点击链路（data-manual-claim → /api/raccoon/open_claim）已无元素绑定。 */
   // 记录列表展开/收起：状态写 localStorage，轮询重渲与刷新页面都能还原
   $("#list").querySelectorAll(".hwrap[data-hx] > .hhead").forEach(hd=>{
     hd.addEventListener("click", ev=>{
@@ -3106,7 +3368,12 @@ function cardHTML(a, pid){
   const tags = [];
   // 读取失败的号连「今日未签」都不可信，只保留红色原因标签
   if(pid !== "workbuddy_ai" && a.ok !== false){  // 国际版无每日签到机制，不放「今日未签」假状态
-    if(pid === "zcode"){
+    if(pid === "raccoon"){
+      // 2026-12-22：小浣熊签到只有一条路径「浏览器自动滑块」，纯后端永远拿不到积分；
+      // 状态如实按 signed_today 显示（未签＝还能点一键签到），文案标注领取方式。
+      if(a.signed_today) tags.push(`<span class="tag t-green">✓ 今日已签</span>`);
+      else tags.push(`<span class="tag t-orange">○ 今日未签（浏览器自动滑块）</span>`);
+    } else if(pid === "zcode"){
       // 赠送额度是「不定时投放」：没有投放 ≠ 未签，按上游状态如实显示
       const gs = (a.extra||{}).gift_state, ds = esc((a.extra||{}).daily_status||"暂无投放");
       if(a.signed_today) tags.push(`<span class="tag t-green">✓ 今日已签</span>`);
@@ -3448,14 +3715,17 @@ function detailHTML(a, pid){
     // 早期直接插值会把 "check"/"paw" 这类键名当文字渲染到按钮上
     const icon = gm.icon && ICONS[gm.icon] ? ico(gm.icon) : "";
     const label = t.label || gm.label || t.key;
-    return `<button class="btn-ghost" data-act="${t.key}" data-name="${esc(a.name)}" data-platform="${pid}">${icon} ${label}</button>`;
+    // 2026-12-22 用户定案：小浣熊「每日签到」走浏览器自动滑块，已签到就别再给一个
+    // 能点出浏览器窗口的按钮 → 已签时按钮置灰禁用（后端 browser_claim 也会拦截，
+    // 双保险：即使绕过前端直接调 /api/run，也不会弹浏览器）。
+    const doneBrowser = (pid==="raccoon" && t.key==="checkin" && !!a.signed_today);
+    return `<button class="btn-ghost" data-act="${t.key}" data-name="${esc(a.name)}" data-platform="${pid}"`
+      + (doneBrowser ? ` disabled title="今日已签到，无需重复签到"` : "")
+      + `>${icon} ${label}</button>`;
   }).join("");
-  /* 小浣熊：每日积分需网页端过阿里云滑块，纯后端领不了 → 给一个「一键签到」按钮，
-     点击用已存登录态拉起浏览器，自动点「领取积分」并按拟人轨迹拖滑块；
-     拖失败/超时则安静把窗口留给用户手动拖（2026-12-21 二次迭代）。 */
-  const manualBtn = (pid==="raccoon" && a.ok!==false)
-    ? `<button class="btn-ghost" data-manual-claim="raccoon" data-name="${esc(a.name)}">🤖 一键签到</button>`
-    : "";
+  /* 2026-12-22 用户定案：所有「一键签到」并入统一通道 /api/run（tasks → browser_claim）。
+     小浣熊不再在卡片里单独挂「🤖 一键签到」按钮——它和其它平台共用上面的「每日签到」
+     按钮 + 顶部一键执行；浏览器自动滑块由后端的统一实现负责。 */
 
   // DuMate：第三栏「抽奖与中奖记录」（复用连签+ 那套折叠机制）
   let extraBox = "";
@@ -3522,13 +3792,18 @@ function detailHTML(a, pid){
     }
   }
 
+/* 小浣熊：每日积分需网页端过阿里云滑块，纯后端领不了。2026-12-22 用户定案：
+   小浣熊的「一键签到」不再单独一个按钮/一条接口 —— 所有平台的签到统一走
+   「每日签到」任务 + 顶部一键执行；后端识别平台 browser_claim 后由统一通道
+   拉起浏览器（注入登录态 → 自动点「领取积分」→ 拟人拖阿里云滑块 → 校验；
+   拖失败/超时安静把窗口留给用户手动拖）。 */
+
   const gridCls = (pid==="baidu_dumate"||pid==="workbuddy") ? "dgrid three" : "dgrid";
   return `<div class="${gridCls}">
     <div class="dbox">
       <div class="dtitle">💠 积分与到期 <span class="cnt">${groups.length?("共 "+pkgs.length+" 个积分包"):"本平台积分"}</span></div>
       ${pkgHTML}
       <div class="acts">${acts}
-        ${manualBtn}
         ${STATE.demo?'':renewBtnHTML(a,pid)}
         ${STATE.demo?'':`<button class="btn-ren2" data-ren="${pid}" data-name="${esc(a.name)}" data-key="${esc(a.key||a.name)}">✏ 改备注名</button>`}
       </div>
@@ -4435,6 +4710,13 @@ function _dsflashCardHtml(D){
   const STRAT = {round_robin:"轮询（免费优先·到期升序）", least_conn:"最少连接" , weighted:"按权重", expiry:"到期最早优先"};
   const stratTxt = STRAT[D.strategy] || D.strategy;
   const aliasTxt = (D.aliases||[]).filter(a=>a!=="ds-flash").map(a=>`<code>${esc(a)}</code>`).join(" / ");
+  // 2026-12-22：分级回退深度（最多切到第几优先档）——0不限/1只用第一档/2两档/3三档
+  const rawDepth = (D.fallback_depth === undefined || D.fallback_depth === null) ? 3 : D.fallback_depth;
+  const depthTxt = rawDepth===0 ? "不限（用完全部档）"
+    : rawDepth===1 ? "仅第一档（故障→等待重试，不降档）"
+    : "最多第 "+rawDepth+" 档";
+  const depthOpts = [0,1,2,3,4,5,6].map(n=>
+      `<option value="${n}"${n===rawDepth?" selected":""}>${n===0?"不限":(n===1?"仅第一档":"最多第"+n+"档")}</option>`).join("");
   const collapsed = !_DSFLASH_OPEN;
   return `<div class="upcard clickable dsflash-card${collapsed?" collapsed":""}" data-pid="dsflash">
     <div class="uhead"><span class="dot2" style="background:${clr}"></span>DS-Flash 统一池<span class="st ok">聚合</span>
@@ -4443,6 +4725,9 @@ function _dsflashCardHtml(D){
       (coolN ? `<small style="color:var(--red)">${coolN} 冷却</small>` : "") + `</div>
     <div class="uidle dsflash-meta" style="margin:0 0 8px">虚拟模型 <code>ds-flash</code> · 策略：${esc(stratTxt)}` +
       (aliasTxt ? `<br>兼容别名（同一接口）：${aliasTxt}` : "") + `</div>
+    <div class="uidle dsflash-meta dsflash-depth" style="margin:0 0 8px">分级回退：当前档故障自动顺延到下一优先档 · 最多切到
+      <select id="dsDepthSel" class="dsdepth-sel" title="负载均衡分级回退上限（第一档=免费层/到期最近）">${depthOpts}</select>
+      <small>（当前：${esc(depthTxt)}；恢复后自动回到第一档）</small></div>
     ${collapsed ? "" : chHtml}
     <div class="ucue"><span>${collapsed ? "展开通道明细" : "收起通道明细"}</span><span class="arr">›</span></div>
   </div>`;
@@ -4625,6 +4910,8 @@ function renderProxyStatus(I){
     c.addEventListener('click', e=>{
       // 点开关（label.swt / 其内滑块 i / checkbox）不触发「打开卡片详情」
       if(e.target.closest && e.target.closest('.swt, input[data-tgl]')) return;
+      // 2026-12-22：分级回退的 <select> 是卡片内控件，点它不能展开/收起通道明细
+      if(e.target.closest && e.target.closest('.dsdepth-sel')) return;
       if(c.dataset.pid === "dsflash"){
         if(e.target.closest && e.target.closest('.dsflash-detail-btn')){
           openDsflashDetail(); return;
@@ -4634,6 +4921,25 @@ function renderProxyStatus(I){
       }else{
         openProvDetail(c.dataset.pid);
       }
+    });
+  });
+  // 分级回退深度选择器：保存到后端（/api/proxy_fallback_depth），成功后重绘
+  box.querySelectorAll('.dsdepth-sel').forEach(sel=>{
+    sel.addEventListener('click', e=>e.stopPropagation());
+    sel.addEventListener('change', e=>{
+      e.stopPropagation();
+      const v = parseInt(sel.value, 10);
+      fetch("/api/proxy_fallback_depth", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({depth: v})
+      }).then(r=>r.json()).then(d=>{
+        if(d && d.ok){
+          toast(`负载均衡：最多切到第 ${v===0?"不限":v} 档`);
+          refreshProxyStatus();
+        }else{
+          toast((d && d.error) || "保存失败");
+        }
+      }).catch(()=>toast("保存失败：后端未连接"));
     });
   });
   // 账号级反代开关（卡片内勾选框）：阻止冒泡，避免顺带打开详情弹窗
@@ -5093,7 +5399,16 @@ async function runAll(){
     const plats = [];
     for(const pid in (STATE.platforms||{})){
       const p = STATE.platforms[pid];
-      if(p.has_credentials) plats.push(pid);
+      if(!p.has_credentials) continue;
+      // 2026-12-22：小浣熊「每日签到」走浏览器自动滑块；若该平台账号今日全部已签
+      // （signed_today 全部为真），整平台跳过 → 不启动作业、不弹浏览器窗口。
+      // 只有未签账号才需要弹（后端 browser_claim 还会按账号再判一次，双保险）。
+      if(pid === "raccoon" && tasks.includes("checkin")){
+        const accs = p.accounts || [];
+        const hasUnsigned = accs.some(a => a && !a.signed_today);
+        if(accs.length && !hasUnsigned) continue;
+      }
+      plats.push(pid);
     }
     if(!plats.length){ toast("没有检测到任何平台凭据","err"); return; }
 
@@ -5160,15 +5475,59 @@ async function runAll(){
 
 /* 单账号单任务 */
 const RUNONE_BUSY = new Set();   // 防连点重复发任务（签到/抽奖重复消耗次数）
+const RUNONE_CLAIM_BUSY = new Set();  // 浏览器签到作业（异步）防连点
+/* 平台是否走「浏览器签到」统一通道（平台声明 browser_claim）→ 单账号任务要异步等作业结束。
+   2026-12-22 定案：所有一键签到（含小浣熊过滑块）只有一条通道 /api/run。 */
+function isBrowserClaim(platform, task){
+  if(task !== "checkin") return false;
+  const pinfo = (STATE && STATE.platforms || {})[platform] || {};
+  return !!pinfo.browser_claim;
+}
 async function runOne(task, platform, name){
   if(!BACKEND_OK){ toast("未连接本地后端，请先运行「启动看板.bat」","err"); return; }
   if(STATE && STATE.demo){ toast("未检测到账号凭据，无法执行真实操作","err"); return; }
+  // 小浣熊已签到 → 点「每日签到」不再拉起浏览器窗口（后端 browser_claim 也会拦截）
+  if(platform==="raccoon" && task==="checkin"){
+    const pinfo = (STATE && STATE.platforms || {}).raccoon || {};
+    const acc = (pinfo.accounts || []).find(x=>x && x.name===name) || {};
+    if(acc.signed_today){ toast(`${name} 今日已签到，无需重复签到（未弹出浏览器窗口）`,"ok"); return; }
+  }
   const busyKey = platform + "/" + name + "/" + task;
   if(RUNONE_BUSY.has(busyKey)){ toast(name+" 的任务正在执行中…"); return; }
   RUNONE_BUSY.add(busyKey);
   const label = (TASK_META[task]||{}).label || task;
-  toast(name+" 正在"+label+"…");
   try{
+    // 浏览器自动滑块通道（小浣熊等）：作业是异步的（要等用户拖/自动拖完），
+    // 这里发 async 任务后轮询 /api/progress 直到 finished，再回读结果。
+    if(isBrowserClaim(platform, task)){
+      if(RUNONE_CLAIM_BUSY.has(busyKey)){ toast(name+" 的"+label+"正在执行中…"); return; }
+      RUNONE_CLAIM_BUSY.add(busyKey);
+      toast(name+" 正在"+label+"（浏览器自动滑块）…");
+      try{
+        const res = await callRun({platform, names:[name], tasks:[task], async:true});
+        if(!res.ok || !res.job) throw new Error(res.error || "未能启动任务");
+        const jid = res.job, t0 = Date.now();
+        while(true){
+          await sleep(1200);
+          let p = null;
+          try{
+            const r = await fetch("/api/progress?job="+encodeURIComponent(jid), {cache:"no-store"});
+            if(!r.ok) break;
+            p = await r.json();
+          }catch(e){ break; }
+          if(p && p.finished){
+            const st = ((p.results||[])[0]&&((p.results||[])[0].steps||[])[0]) || (p.steps||[])[0] || {};
+            toast(st.ok ? `${name} ${label}成功：${st.msg||""}` : `${name} ${label}失败：${st.msg||"失败"}`, st.ok?"ok":"err");
+            break;
+          }
+          if(Date.now()-t0 > 300000){ toast(name+" "+label+"超时（仍在后台执行，可稍后刷新）","err"); break; }
+        }
+        await load(false);
+      }catch(e){ toast("失败："+e.message, "err"); }
+      finally{ RUNONE_CLAIM_BUSY.delete(busyKey); }
+      return;
+    }
+    toast(name+" 正在"+label+"…");
     const res = await callRun({platform, names:[name], tasks:[task]});
     const r = (res.results||[])[0];
     const st = ((r&&r.steps)||[])[0] || {};
@@ -5178,210 +5537,34 @@ async function runOne(task, platform, name){
   finally{ RUNONE_BUSY.delete(busyKey); }
 }
 
-/* ── 添加账号弹窗 ── */
+/* ── 添加账号弹窗（v2：三段式 + 接入方式选项组 + 单表单条件渲染） ── */
 const PHONE_INPUT = {workbuddy:"wbPhone",minimax:"mmPhone",baidu_dumate:"dmPhone",lingxi:"lxPhone",
   trae:"trPhone",qoder:"qdPhone",zcode:"zcPhone",codearts:"caPhone",officeace:"oaPhone"};
-function openAdd(){
-  $("#addMask").style.display="flex";
-  var _last = (function(){ try{ return localStorage.getItem("add.lastTab")||""; }catch(e){ return ""; } })();
-  if(!document.querySelector('#addMask .tab[data-tab="'+_last+'"]')) _last = "workbuddy";   // 旧值/已删平台兜底
-  setTab(_last);
-  (function(){ const mb=document.querySelector("#addMask .more-btn");
-    if(mb) mb.classList.toggle("on", !!document.querySelector("#addMask .more-panel .tab.on")); })();
-  clearAddMsg();
-  document.querySelector("#addMask .mtitle").textContent = "➕ 添加账号";
-}
-function startRenew(pid, phone, name){
-  /* 续期 = 复用同平台短信登录，手机号预填；登录成功后服务端按手机号/身份原地覆盖旧凭据，备注名保留 */
-  $("#addMask").style.display="flex"; setTab(pid); clearAddMsg();
-  document.querySelector("#addMask .mtitle").textContent = "🔄 续期凭据 · " + name;
-  const inp = document.getElementById(PHONE_INPUT[pid]);
-  /* 设备流登录的账号（如 Trae 客户端授权）回调里只有脱敏手机号（180******23），
-     完整号码根本拿不到——预填只会让「发送验证码」必然报错。此时不预填，
-     请用户手输完整号；登录成功后按身份原地覆盖，记录自愈为完整号。 */
-  const masked = phone.indexOf("*") >= 0;
-  if(inp){ inp.value = masked ? "" : phone; }
-  const pane = document.querySelector('.tabpane[data-pane="'+pid+'"]');
-  if(pane){
-    /* 换账号续期：验证码等其余输入一律清空——上一家填过的验证码留在框里，
-       下意识点「登录并保存」就会把 A 家的码发给 B 家 */
-    pane.querySelectorAll("input").forEach(function(i){ if(i !== inp) i.value = ""; });
-  }
-  if(masked){
-    addMsg("⚠️ 续期「"+name+"」：该账号记录的是脱敏手机号（"+phone+"），完整号码未保存过——请手动输入 11 位手机号后点「发送验证码」（成功后自动覆盖旧凭据，备注名保留，下次续期即可预填）", false);
-    if(inp) inp.focus();
-    return;
-  }
-  addMsg("🔄 续期「"+name+"」：手机号已预填 "+phone+"，直接点「发送验证码」，收码后「登录并保存」即可（自动覆盖该账号旧凭据，备注名保留）", true);
-  if(pane){
-    const nums = pane.querySelectorAll('input[inputmode="numeric"]');
-    if(nums.length > 1){ nums[nums.length-1].focus(); }  // 焦点直落验证码框
-  }
-}
-function closeAdd(){ $("#addMask").style.display="none"; }
-function setTab(pid){
-  document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("on", t.dataset.tab===pid));
-  document.querySelectorAll(".tabpane").forEach(p=>p.style.display = p.dataset.pane===pid ? "block" : "none");
-  try{ localStorage.setItem("add.lastTab", pid); }catch(e){}   // 记住用户上一次选的平台
-}
-function clearAddMsg(){ const x=$("#addMsg"); x.textContent=""; x.className="addmsg"; }
-function addMsg(m, ok){ const x=$("#addMsg"); x.textContent=m; x.className="addmsg "+(ok?"ok":"err"); }
-function addMsgBusy(m){ const x=$("#addMsg"); x.textContent=m; x.className="addmsg bus"; }
-async function apiPost(path, body){
-  try{
-    const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
-    return await r.json();
-  }catch(e){
-    /* 后端不可达：返回结构化失败而不是抛异常，各按钮的既有 `if(j.ok)…else addMsg("❌ "+j.msg)`
-       分支即可给出可读提示，避免「点了没反应」 */
-    BACKEND_OK = false;
-    return {ok:false, msg:"未连接本地后端，请先运行「启动看板.bat」后重试"};
-  }
-}
-
-$("#btnAdd").addEventListener("click", openAdd);
-$("#addClose").addEventListener("click", closeAdd);
-$("#addMask").addEventListener("click", e=>{ if(e.target.id==="addMask") closeAdd(); });
-/* Esc 关闭弹窗（点击遮罩 / 右上 ×之外的第三条退出路径） */
-document.addEventListener("keydown", e=>{
-  if(e.key==="Escape" && $("#addMask").style.display!=="none"){ e.preventDefault(); closeAdd(); }
-});
-document.querySelectorAll(".tab").forEach(t=>t.addEventListener("click", ()=>{ setTab(t.dataset.tab); clearAddMsg(); }));
-$("#wbBatchOn").addEventListener("change", e=>{ $("#wbBatch").style.display = e.target.checked ? "block" : "none"; });
-
-$("#wbSend").addEventListener("click", async ()=>{
-  const phone=$("#wbPhone").value.trim();
-  if(!phone){ addMsg("请先输入手机号", false); return; }
-  addMsg("正在发送验证码…", true);
-  const j = await apiPost("/api/account/wb_send", {phone});
-  addMsg(j.msg ? ("📩 "+j.msg) : (j.ok?"验证码已发送":"发送失败"), j.ok);
-});
-$("#wbLogin").addEventListener("click", async ()=>{
-  const phone=$("#wbPhone").value.trim(), code=$("#wbCode").value.trim();
-  if(!phone||!code){ addMsg("手机号与验证码都要填", false); return; }
-  addMsg("正在登录…", true);
-  const j = await apiPost("/api/account/wb_login", {phone, code});
-  if(j.ok){ addMsg("✅ "+j.msg, true); setTimeout(closeAdd, 900); await load(true, "workbuddy"); }
-  else addMsg("❌ "+(j.msg||"登录失败"), false);
-});
-$("#wbBatchSend").addEventListener("click", async ()=>{
-  const phones=$("#wbPhones").value.split(/\n+/).map(s=>s.trim()).filter(Boolean);
-  if(!phones.length){ addMsg("请先填写手机号（每行一个）", false); return; }
-  addMsg("正在批量发送…", true);
-  const j = await apiPost("/api/account/wb_batch_send", {phones});
-  addMsg("批量发送完成：\n"+(j.details||[]).map(d=>`${d.phone}: ${d.ok?"✓":"✗"} ${d.msg||""}`).join("\n"), j.ok);
-});
-$("#wbBatchLogin").addEventListener("click", async ()=>{
-  const phones=$("#wbPhones").value.split(/\n+/).map(s=>s.trim()).filter(Boolean);
-  const codes=$("#wbCodes").value.split(/\n+/).map(s=>s.trim()).filter(Boolean);
-  if(!phones.length){ addMsg("请先填写手机号", false); return; }
-  if(phones.length!==codes.length){ addMsg("手机号与验证码数量不一致（"+phones.length+" vs "+codes.length+"）", false); return; }
-  addMsg("正在批量登录…", true);
-  const j = await apiPost("/api/account/wb_batch_login", {phones, codes});
-  addMsg("批量登录完成：\n"+(j.results||[]).map(d=>`${d.phone}: ${d.ok?"✓":"✗"} ${d.msg||""}`).join("\n"), true);
-  setTimeout(closeAdd, 1200); await load(true, "workbuddy");
-});
-
-/* ── 从本地客户端一键导入凭据（推荐路径：确定性读取已登录的桌面端，不依赖浏览器登录） ── */
-async function importLocal(platform, nameVal){
-  if(!BACKEND_OK){
-    addMsg("未连接本地后端，无法读取本地凭据。请先双击运行「启动看板.bat」，刷新页面后重试。","err");
-    return;
-  }
-  addMsg("正在读取本地客户端登录态…", true);
-  const tname = PLAT_LOCAL_NAME[platform] || platform;
-  try{
-    const j = await apiPost("/api/account/import_local", {platform, name:nameVal});
-    if(j.ok){
-      const extra = (j.merged_from && j.merged_from.length) ? "（已合并同身份旧条目："+j.merged_from.join("、")+"）" : "";
-      let line = "✅ "+j.msg+"（已保存："+((j.names||[]).join("、")||"1 个账号")+"）"+extra;
-      if(typeof j.total==="number"){
-        line += "\n📇 "+tname+" 看板现有 "+j.total+" 个账号";
-        if(j.kept>0) line += "，其中 "+j.kept+" 个是本地客户端本次已不再暴露、但看板替你保留的";
-      }
-      addMsg(line, true);
-      setTimeout(closeAdd, 900); await load(true, platform);
-    }else{
-      addMsg("❌ "+j.msg, false);
-      addMsg("如确认已安装并登录「"+tname+"」桌面端，请打开桌面端登录一次后再点本按钮。", false);
-    }
-  }catch(e){
-    addMsg("❌ 读取本地凭据失败："+(e.message||e), false);
-  }
-}
-$("#mmImport").addEventListener("click", ()=> importLocal("minimax", $("#mmName").value.trim()));
-$("#dmImport").addEventListener("click", ()=> importLocal("baidu_dumate", $("#dmName").value.trim()));
-$("#lxImport").addEventListener("click", ()=> importLocal("lingxi", $("#lxName").value.trim()));
-$("#trImport").addEventListener("click", ()=> importLocal("trae", $("#trName").value.trim()));
-$("#qdImport").addEventListener("click", ()=> importLocal("qoder", $("#qdName").value.trim()));
-$("#zcImport").addEventListener("click", ()=> importLocal("zcode", $("#zcName").value.trim()));
-$("#caImport").addEventListener("click", ()=> importLocal("codearts", $("#caName").value.trim()));
-$("#oaImport").addEventListener("click", ()=> importLocal("officeace", $("#oaName").value.trim()));
-/* 千问办公：客户端凭据解密（推荐）或手动粘贴 JWT */
-$("#qwImport") && $("#qwImport").addEventListener("click", ()=> importLocal("qwenwork", $("#qwName").value.trim()));
-$("#qwSave") && $("#qwSave").addEventListener("click", async ()=>{
-  const tok = ($("#qwToken").value || "").trim();
-  const box = $("#qwTxt");
-  const say = (t, ok)=>{ if(box){ box.style.display="block"; box.textContent=t; box.style.color = ok?"var(--ink2)":"#dc2626"; } };
-  if(!tok){ addMsg("请先粘贴 access token（eyJ 开头的 JWT）", false); return; }
-  if(!tok.startsWith("eyJ")){ addMsg("这不像千问办公的 JWT（应以 eyJ 开头）", false); return; }
-  try{
-    const j = await apiPost("/api/account/add", {platform:"qwenwork", token:tok, name:($("#qwName").value||"").trim()});
-    if(j.ok){ say("✅ "+(j.msg||"已保存"), true); setTimeout(closeAdd, 900); await load(true, "qwenwork"); }
-    else { say("❌ "+(j.msg||"保存失败"), false); }
-  }catch(e){ say("❌ "+(e.message||e), false); }
-});
-/* 商汤小浣熊：手机号+密码登录（后端换网页会话 JWT），或粘贴 token 兜底 */
-$("#rcLogin") && $("#rcLogin").addEventListener("click", async ()=>{
-  const phone = ($("#rcPhone").value || "").trim();
-  const pwd = ($("#rcPwd").value || "");
-  const box = $("#rcTxt");
-  const say = (t, ok)=>{ if(box){ box.style.display="block"; box.textContent=t; box.style.color = ok?"var(--ink2)":"#dc2626"; } };
-  if(!/^1\d{10}$/.test(phone)){ addMsg("请填写 11 位手机号", false); return; }
-  if(pwd.length < 8){ addMsg("密码至少 8 位（上游下限）", false); return; }
-  say("正在登录…", true);
-  try{
-    const j = await apiPost("/api/account/add",
-      {platform:"raccoon", phone, password:pwd, name:($("#rcName").value||"").trim()});
-    if(j.ok){ say("✅ "+(j.msg||"已登录并保存"), true); setTimeout(closeAdd, 900); await load(true, "raccoon"); }
-    else { say("❌ "+(j.msg||"登录失败"), false); }
-  }catch(e){ say("❌ "+(e.message||e), false); }
-});
-$("#rcSave") && $("#rcSave").addEventListener("click", async ()=>{
-  const tok = ($("#rcToken").value || "").trim();
-  const box = $("#rcTxt");
-  const say = (t, ok)=>{ if(box){ box.style.display="block"; box.textContent=t; box.style.color = ok?"var(--ink2)":"#dc2626"; } };
-  if(!tok){ addMsg("请先粘贴 access token（eyJ 开头）", false); return; }
-  try{
-    const j = await apiPost("/api/account/add",
-      {platform:"raccoon", token:tok, phone:($("#rcPhone").value||"").trim(),
-       name:($("#rcName").value||"").trim()});
-    if(j.ok){ say("✅ "+(j.msg||"已保存"), true); setTimeout(closeAdd, 900); await load(true, "raccoon"); }
-    else { say("❌ "+(j.msg||"保存失败"), false); }
-  }catch(e){ say("❌ "+(e.message||e), false); }
-});
-/* Tabbit：登录态只能来自浏览器 Cookie —— 本地导入优先，手动粘贴兜底 */
-$("#tbImport") && $("#tbImport").addEventListener("click", ()=> importLocal("tabbit", $("#tbName").value.trim()));
-$("#tbSave") && $("#tbSave").addEventListener("click", async ()=>{
-  const cookie = ($("#tbCookie").value || "").trim();
-  const box = $("#tbTxt");
-  const say = (t, ok)=>{ if(box){ box.style.display="block"; box.textContent=t; box.style.color = ok?"var(--ink2)":"#dc2626"; } };
-  if(!cookie){ addMsg("请先粘贴 web.tabbit.com 登录后的完整 Cookie", false); return; }
-  if(!/eyJ[A-Za-z0-9_-]{5,}\./.test(cookie)){
-    addMsg("这串 Cookie 里没有登录 JWT（eyJ 开头）—— 请确认已登录网页版再复制", false); return;
-  }
-  const base = ($("#tbBase").value === "intl") ? "https://web.tabbit.ai" : "https://web.tabbit.com";
-  try{
-    const j = await apiPost("/api/account/add",
-      {platform:"tabbit", cookie, base, name:($("#tbName").value||"").trim()});
-    if(j.ok){ say("✅ "+(j.msg||"已保存"), true); setTimeout(closeAdd, 900); await load(true, "tabbit"); }
-    else { say("❌ "+(j.msg||"保存失败"), false); }
-  }catch(e){ say("❌ "+(e.message||e), false); }
-});
-/* 豆包：从本地客户端导入（豆包电脑版定制 Chromium 的各 Profile Cookie 库，DPAPI 解密） */
-$("#dbImport") && $("#dbImport").addEventListener("click", ()=> importLocal("doubao", $("#dbName").value.trim()));
-/* 豆包：手动粘贴 Cookie（兜底路径；推荐「从本地客户端导入」或「网页登录」） */
-$("#dbSave") && $("#dbSave").addEventListener("click", async ()=>{
+const AM_PC = { workbuddy:"#635bff", workbuddy_ai:"#4f46e5", qoder:"#7c3aed", minimax:"#0ea5e9",
+  baidu_dumate:"#0d9f6e", doubao:"#06b6d4", trae:"#3355e8", zcode:"#0f766e", codearts:"#0369a1",
+  lingxi:"#e8574a", officeace:"#c2410c", qwenwork:"#2f6fed", raccoon:"#0891b2", tabbit:"#b45309" };
+/* 接入方式 → 表单片段（来自既有表单节点，id/事件绑定不变） */
+const AM_FORMS = {"workbuddy|sms": "<div class=\"field\">\n        <label>手机号</label>\n        <input id=\"wbPhone\" inputmode=\"numeric\" autocomplete=\"off\" placeholder=\"如 13800000000\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"wbSend\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"3.5\" width=\"12\" height=\"9\" rx=\"1.8\"/><path d=\"m2.6 4.6 5.4 4 5.4-4\"/></svg><span>发送验证码</span></button>\n<div class=\"field\">\n        <label>短信验证码（手机收到的 6 位数字）</label>\n        <input id=\"wbCode\" inputmode=\"numeric\" autocomplete=\"off\" placeholder=\"填到这里\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"wbLogin\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>登录并保存</span></button>\n<div class=\"batch-toggle\"><label><input type=\"checkbox\" id=\"wbBatchOn\"> 批量模式（一次添加多个 WorkBuddy 账号）</label></div>\n<div id=\"wbBatch\" hidden>\n<div class=\"field\">\n          <label>手机号（每行一个）</label>\n          <textarea id=\"wbPhones\" rows=\"4\" placeholder=\"13800000000&#10;13900000000\"></textarea>\n        </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"wbBatchSend\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"3.5\" width=\"12\" height=\"9\" rx=\"1.8\"/><path d=\"m2.6 4.6 5.4 4 5.4-4\"/></svg><span>批量发送验证码</span></button>\n<div class=\"field\">\n          <label>验证码（与上面顺序一一对应，每行一个）</label>\n          <textarea id=\"wbCodes\" rows=\"4\" placeholder=\"123456&#10;654321\"></textarea>\n        </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"wbBatchLogin\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>批量登录并保存</span></button>\n</div>", "workbuddy_ai|web": "<button type=\"button\" class=\"btn-main sm\" id=\"wbaLogin\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"5.6\"/><path d=\"M2.6 8h10.8M8 2.4c1.6 1.6 2.4 3.4 2.4 5.6S9.6 12 8 13.6C6.4 12 5.6 10.2 5.6 8S6.4 4 8 2.4Z\"/></svg><span>网页登录（Google / GitHub / X）</span></button>\n<div id=\"wbaTxt\" hidden></div>", "workbuddy_ai|local": "<button type=\"button\" class=\"btn-ghost\" id=\"wbaImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>", "qoder|sms": "<div class=\"field\">\n        <label>手机号（阿里云账号）</label>\n        <input id=\"qdPhone\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"11\" placeholder=\"11 位手机号\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"qdSms\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"3.5\" width=\"12\" height=\"9\" rx=\"1.8\"/><path d=\"m2.6 4.6 5.4 4 5.4-4\"/></svg><span>发送验证码</span></button>\n<div id=\"qdSmsTxt\" hidden></div>\n<div class=\"field\">\n        <label>短信验证码（手机收到的数字）</label>\n        <input id=\"qdCode\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"8\" placeholder=\"填到这里\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"qdCodeGo\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>登录并保存</span></button>\n<span id=\"qdSmsLeft\"></span>", "qoder|local": "<button type=\"button\" class=\"btn-ghost\" id=\"qdImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>", "minimax|sms": "<div class=\"field\">\n        <label>手机号</label>\n        <input id=\"mmPhone\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"11\" placeholder=\"11 位手机号\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"mmSms\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"3.5\" width=\"12\" height=\"9\" rx=\"1.8\"/><path d=\"m2.6 4.6 5.4 4 5.4-4\"/></svg><span>发送验证码</span></button>\n<div id=\"mmSmsTxt\" hidden></div>\n<div class=\"field\">\n        <label>短信验证码（手机收到的数字）</label>\n        <input id=\"mmCode\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"8\" placeholder=\"填到这里\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"mmCodeGo\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>登录并保存</span></button>\n<span id=\"mmSmsLeft\"></span>", "minimax|local": "<button type=\"button\" class=\"btn-ghost\" id=\"mmImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>", "baidu_dumate|sms": "<div class=\"field\">\n        <label>手机号（百度账号）</label>\n        <input id=\"dmPhone\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"11\" placeholder=\"11 位手机号\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"dmSms\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"3.5\" width=\"12\" height=\"9\" rx=\"1.8\"/><path d=\"m2.6 4.6 5.4 4 5.4-4\"/></svg><span>发送验证码</span></button>\n<div id=\"dmSmsTxt\" hidden></div>\n<div class=\"field\">\n        <label>短信验证码（手机收到的数字）</label>\n        <input id=\"dmCode\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"8\" placeholder=\"填到这里\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"dmCodeGo\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>登录并保存</span></button>\n<span id=\"dmSmsLeft\"></span>", "baidu_dumate|local": "<button type=\"button\" class=\"btn-ghost\" id=\"dmImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>", "trae|sms": "<div class=\"field\">\n        <label>手机号（Trae 账号）</label>\n        <input id=\"trPhone\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"11\" placeholder=\"11 位手机号\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"trSms\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"3.5\" width=\"12\" height=\"9\" rx=\"1.8\"/><path d=\"m2.6 4.6 5.4 4 5.4-4\"/></svg><span>发送验证码</span></button>\n<div id=\"trSmsTxt\" hidden></div>\n<div class=\"field\">\n        <label>短信验证码（手机收到的数字）</label>\n        <input id=\"trCode\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"8\" placeholder=\"填到这里\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"trCodeGo\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>登录并保存</span></button>\n<span id=\"trSmsLeft\"></span>", "trae|local": "<button type=\"button\" class=\"btn-ghost\" id=\"trImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>", "codearts|sms": "<div class=\"field\">\n        <label>手机号（华为云账号）</label>\n        <input id=\"caPhone\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"11\" placeholder=\"11 位手机号\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"caSms\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"3.5\" width=\"12\" height=\"9\" rx=\"1.8\"/><path d=\"m2.6 4.6 5.4 4 5.4-4\"/></svg><span>发送验证码</span></button>\n<div id=\"caSmsTxt\" hidden></div>\n<div class=\"field\">\n        <label>短信验证码（手机收到的数字）</label>\n        <input id=\"caCode\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"8\" placeholder=\"填到这里\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"caCodeGo\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>登录并保存</span></button>\n<span id=\"caSmsLeft\"></span>", "codearts|local": "<button type=\"button\" class=\"btn-ghost\" id=\"caImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>", "lingxi|sms": "<div class=\"field\">\n        <label>手机号（WPS 账号）</label>\n        <input id=\"lxPhone\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"11\" placeholder=\"11 位手机号\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"lxSms\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"3.5\" width=\"12\" height=\"9\" rx=\"1.8\"/><path d=\"m2.6 4.6 5.4 4 5.4-4\"/></svg><span>发送验证码</span></button>\n<div id=\"lxSmsTxt\" hidden></div>\n<div class=\"field\">\n        <label>短信验证码（手机收到的数字）</label>\n        <input id=\"lxCode\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"8\" placeholder=\"填到这里\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"lxCodeGo\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>登录并保存</span></button>\n<span id=\"lxSmsLeft\"></span>", "lingxi|local": "<button type=\"button\" class=\"btn-ghost\" id=\"lxImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>", "doubao|cookie": "<div class=\"field\">\n        <label>Cookie（浏览器 F12 → 应用/存储 → Cookie → www.doubao.com，整条复制）</label>\n        <textarea id=\"dbCookie\" rows=\"4\" placeholder=\"name=value; name2=value2; …（须含 sessionid 登录态）\"></textarea>\n      </div>\n<div class=\"field\">\n        <label>签到活动码（可选，留空自动获取）</label>\n        <input id=\"dbCode\" autocomplete=\"off\" placeholder=\"campaign_group_code，一般不用填\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"dbSave\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3.2 2.6h7.6l2 2v8.2a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3.4a.8.8 0 0 1 .8-.8Z\"/><path d=\"M5.2 2.6v3.6h5V2.6M5 13.2V9h6v4.2\"/></svg><span>保存 Cookie</span></button>", "doubao|web": "<button type=\"button\" class=\"btn-ghost\" id=\"dbWebLogin\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"5.6\"/><path d=\"M2.6 8h10.8M8 2.4c1.6 1.6 2.4 3.4 2.4 5.6S9.6 12 8 13.6C6.4 12 5.6 10.2 5.6 8S6.4 4 8 2.4Z\"/></svg><span>网页登录（弹浏览器，你手动登录）</span></button>\n<div id=\"dbWebTxt\" hidden></div>", "doubao|local": "<button type=\"button\" class=\"btn-ghost\" id=\"dbImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>", "zcode|sms": "<div class=\"field\">\n        <label>登录通道</label>\n        <select id=\"zcSub\">\n          <option value=\"zai\">Z.ai 账号（chat.z.ai）</option>\n          <option value=\"bigmodel\">智谱 BigModel（bigmodel.cn）</option>\n        </select>\n      </div>\n<div class=\"field\">\n        <label>手机号</label>\n        <input id=\"zcPhone\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"11\" placeholder=\"11 位手机号\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"zcSms\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"3.5\" width=\"12\" height=\"9\" rx=\"1.8\"/><path d=\"m2.6 4.6 5.4 4 5.4-4\"/></svg><span>发送验证码</span></button>\n<div id=\"zcSmsTxt\" hidden></div>\n<div class=\"field\">\n        <label>短信验证码（手机收到的数字）</label>\n        <input id=\"zcCode\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"8\" placeholder=\"填到这里\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"zcCodeGo\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>登录并保存</span></button>\n<span id=\"zcSmsLeft\"></span>", "zcode|web": "<button type=\"button\" class=\"btn-ghost\" id=\"zcOauth\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"5.6\"/><path d=\"M2.6 8h10.8M8 2.4c1.6 1.6 2.4 3.4 2.4 5.6S9.6 12 8 13.6C6.4 12 5.6 10.2 5.6 8S6.4 4 8 2.4Z\"/></svg><span>备用：打开授权网页手动登录</span></button>\n<div id=\"zcOauthBox\" hidden>\n        <div id=\"zcOauthTxt\"></div>\n        <div>\n          <a id=\"zcOauthLink\" href=\"#\" target=\"_blank\" rel=\"noopener\"\n            > 打开授权网页（没自动弹出就点这里）</a>\n        </div>\n      </div>", "zcode|local": "<button type=\"button\" class=\"btn-ghost\" id=\"zcImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>", "officeace|sms": "<div class=\"field\">\n        <label>手机号（华为云账号）</label>\n        <input id=\"oaPhone\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"11\" placeholder=\"11 位手机号\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"oaSms\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"3.5\" width=\"12\" height=\"9\" rx=\"1.8\"/><path d=\"m2.6 4.6 5.4 4 5.4-4\"/></svg><span>发送验证码</span></button>\n<div id=\"oaSmsTxt\" hidden></div>\n<div class=\"field\">\n        <label>短信验证码（手机收到的数字）</label>\n        <input id=\"oaCode\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"8\" placeholder=\"填到这里\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"oaCodeGo\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>登录并保存</span></button>\n<span id=\"oaSmsLeft\"></span>\n<button type=\"button\" class=\"btn-ghost\" id=\"oaLaunch\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M13.2 8A5.2 5.2 0 1 1 11.6 4.3\"/><path d=\"M13.4 1.9v2.9h-2.9\"/></svg><span>启动 OfficeACE 客户端</span></button>", "officeace|local": "<button type=\"button\" class=\"btn-ghost\" id=\"oaImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>", "qwenwork|sms": "<div class=\"field\">\n        <label>手机号（千问办公账号，未注册会自动注册）</label>\n        <input id=\"qwPhone\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"11\" placeholder=\"11 位手机号\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"qwSms\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"2\" y=\"3.5\" width=\"12\" height=\"9\" rx=\"1.8\"/><path d=\"m2.6 4.6 5.4 4 5.4-4\"/></svg><span>发送验证码</span></button>\n<div id=\"qwSmsTxt\" hidden></div>\n<div class=\"field\">\n        <label>短信验证码（手机收到的数字）</label>\n        <input id=\"qwCode\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"8\" placeholder=\"填到这里\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"qwCodeGo\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>登录并保存</span></button>\n<span id=\"qwSmsLeft\"></span>", "qwenwork|local": "<button type=\"button\" class=\"btn-ghost\" id=\"qwImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>", "qwenwork|cookie": "<div class=\"field\" style=\"margin-top:12px\">\n        <label>或手动粘贴 access token（JWT，eyJ 开头；一般不用填）</label>\n        <textarea id=\"qwToken\" rows=\"3\" placeholder=\"eyJhbGciOiJIUzI1NiIs…（仅用于导入失败时兜底）\"></textarea>\n      </div>\n<button type=\"button\" class=\"btn-ghost\" id=\"qwSave\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3.2 2.6h7.6l2 2v8.2a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3.4a.8.8 0 0 1 .8-.8Z\"/><path d=\"M5.2 2.6v3.6h5V2.6M5 13.2V9h6v4.2\"/></svg><span>保存 token</span></button>\n<div id=\"qwTxt\" hidden></div>", "raccoon|sms": "<div class=\"field\">\n        <label>手机号（小浣熊账号）</label>\n        <input id=\"rcPhone\" autocomplete=\"off\" inputmode=\"numeric\" maxlength=\"11\" placeholder=\"11 位手机号\">\n      </div>\n<div class=\"field\">\n        <label>密码（≥8 位；用于换取网页会话并在过期后自动重登）</label>\n        <input id=\"rcPwd\" type=\"password\" autocomplete=\"off\" placeholder=\"账号密码\">\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"rcLogin\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.5 2.5h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3\"/><path d=\"M7 5.2 9.8 8 7 10.8\"/><path d=\"M9.6 8H2.6\"/></svg><span>登录并保存</span></button>\n<div id=\"rcTxt\" hidden></div>", "raccoon|cookie": "<div class=\"field\">\n        <label>或手动粘贴 access token（JWT，eyJ 开头；仅导入失败时兜底）</label>\n        <textarea id=\"rcToken\" rows=\"3\" placeholder=\"eyJhbGciOiJIUzI1NiIs…\"></textarea>\n      </div>\n<button type=\"button\" class=\"btn-ghost\" id=\"rcSave\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3.2 2.6h7.6l2 2v8.2a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3.4a.8.8 0 0 1 .8-.8Z\"/><path d=\"M5.2 2.6v3.6h5V2.6M5 13.2V9h6v4.2\"/></svg><span>保存 token</span></button>", "tabbit|local": "<div class=\"field\">\n        <label>版本 / 站点</label>\n        <select id=\"tbBase\">\n          <option value=\"dom\">国内版（web.tabbit.com）</option>\n          <option value=\"intl\">国际版（web.tabbit.ai）</option>\n        </select>\n      </div>\n<button type=\"button\" class=\"btn-main sm\" id=\"tbImport\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.2v7.6\"/><path d=\"m5.2 7.2 2.8 2.8 2.8-2.8\"/><path d=\"M2.6 11.2v1.6a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1.6\"/></svg><span>从本地客户端导入</span></button>\n<div id=\"tbTxt\" hidden></div>", "tabbit|cookie": "<div class=\"field\">\n        <label>备用：手动粘贴 Cookie（浏览器 F12 → 应用/存储 → Cookie → web.tabbit.com，整条复制）</label>\n        <textarea id=\"tbCookie\" rows=\"3\" placeholder=\"a=1; b=2; token=eyJ…（须含登录 JWT）\"></textarea>\n      </div>\n<button type=\"button\" class=\"btn-ghost\" id=\"tbSave\"><svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3.2 2.6h7.6l2 2v8.2a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3.4a.8.8 0 0 1 .8-.8Z\"/><path d=\"M5.2 2.6v3.6h5V2.6M5 13.2V9h6v4.2\"/></svg><span>保存 Cookie</span></button>"};
+const AM_MODES = {
+  workbuddy:[["sms","短信登录"]],
+  workbuddy_ai:[["web","网页登录"],["local","本地导入"]],
+  qoder:[["sms","短信登录"],["local","本地导入"]],
+  minimax:[["sms","短信登录"],["local","本地导入"]],
+  baidu_dumate:[["sms","短信登录"],["local","本地导入"]],
+  doubao:[["cookie","Cookie"],["web","网页登录"],["local","本地导入"]],
+  trae:[["sms","短信登录"],["local","本地导入"]],
+  zcode:[["sms","短信登录"],["web","网页授权"],["local","本地导入"]],
+  codearts:[["sms","短信登录"],["local","本地导入"]],
+  lingxi:[["sms","短信登录"],["local","本地导入"]],
+  officeace:[["sms","短信登录"],["local","本地导入"]],
+  qwenwork:[["sms","短信登录"],["local","本地导入"],["cookie","Token"]],
+  raccoon:[["sms","密码登录"],["cookie","Token"]],
+  tabbit:[["local","本地导入"],["cookie","Cookie"]]
+};
+const AM_HANDLERS = {
+  caImport: ()=> importLocal("codearts", $("#caName").value.trim()),
+  dbImport: ()=> importLocal("doubao", $("#dbName").value.trim()),
+  dbSave: async ()=>{
   const cookie = $("#dbCookie").value.trim();
   if(!cookie){ addMsg("请先粘贴豆包网页版（www.doubao.com）登录后的完整 Cookie", false); return; }
   if(!BACKEND_OK){ addMsg("未连接本地后端，无法保存", false); return; }
@@ -5397,14 +5580,11 @@ $("#dbSave") && $("#dbSave").addEventListener("click", async ()=>{
   }else{
     addMsg("❌ "+j.msg, false);
   }
-});
-/* 豆包：网页登录（弹可见浏览器，用户手动登录 → 抓整条 Cookie 落盘）
-   后端 browser_login('doubao') 打开 www.doubao.com/chat/，全程不代点，
-   检测到 sessionid / sessionid_ss 落地即抓整条 Cookie 保存 */
-$("#dbWebLogin") && $("#dbWebLogin").addEventListener("click", async ()=>{
+},
+  dbWebLogin: async ()=>{
   if(!BACKEND_OK){ addMsg("未连接本地后端，无法发起网页登录", false); return; }
   const btn = $("#dbWebLogin"), old = btn.textContent;
-  btn.disabled = true; btn.textContent = "🌐 正在打开登录窗口…";
+  btn.disabled = true; btn.textContent = "正在打开登录窗口…";
   addMsg("正在拉起浏览器，请在弹出的窗口里手动登录豆包（手机号/扫码均可，看板不代点）…", true);
   let j;
   try{
@@ -5438,14 +5618,123 @@ $("#dbWebLogin") && $("#dbWebLogin").addEventListener("click", async ()=>{
   if(txt) txt.style.display = "none";
   btn.disabled = false; btn.textContent = old;
   addMsg("⏰ 等待超时，请重新点一次网页登录", false);
-});
-/* WorkBuddy AI（国际版）：网页 OAuth 登录（Google / GitHub / X）
-   后端弹可见 Chromium → 用户授权 → 拦截 /console/login/enterprise 的 accessToken 落盘 */
-$("#wbaImport") && $("#wbaImport").addEventListener("click", ()=> importLocal("workbuddy_ai", $("#wbaName").value.trim()));
-$("#wbaLogin") && $("#wbaLogin").addEventListener("click", async ()=>{
+},
+  dmImport: ()=> importLocal("baidu_dumate", $("#dmName").value.trim()),
+  lxImport: ()=> importLocal("lingxi", $("#lxName").value.trim()),
+  mmImport: ()=> importLocal("minimax", $("#mmName").value.trim()),
+  oaImport: ()=> importLocal("officeace", $("#oaName").value.trim()),
+  oaLaunch: async ()=>{
+  if(!BACKEND_OK){ addMsg("未连接本地后端，无法启动客户端", false); return; }
+  const btn = $("#oaLaunch");
+  const old = btn.textContent; btn.disabled = true; btn.textContent = "正在启动客户端…（最多 30 秒）";
+  addMsg("正在启动 OfficeACE 客户端并等待本地 API 就绪…", true);
+  let j;
+  try{ j = await apiPost("/api/officeace/launch", {}); }
+  catch(e){ j = {ok:false, msg:"启动请求失败："+(e.message||e)}; }
+  btn.disabled = false; btn.textContent = old;
+  if(j.ok){
+    addMsg("✅ " + (j.msg||"客户端已就绪") + "　现在可以点「发送验证码」了。", true);
+  }else{
+    addMsg("❌ " + (j.msg||"未能启动客户端") + "　请手动双击 OfficeAce.exe（托盘里在跑即可）。", false);
+  }
+},
+  qdImport: ()=> importLocal("qoder", $("#qdName").value.trim()),
+  qwImport: ()=> importLocal("qwenwork", $("#qwName").value.trim()),
+  qwSave: async ()=>{
+  const tok = ($("#qwToken").value || "").trim();
+  const box = $("#qwTxt");
+  const say = (t, ok)=>{ if(box){ box.style.display="block"; box.textContent=t; box.style.color = ok?"var(--ink2)":"#dc2626"; } };
+  if(!tok){ addMsg("请先粘贴 access token（eyJ 开头的 JWT）", false); return; }
+  if(!tok.startsWith("eyJ")){ addMsg("这不像千问办公的 JWT（应以 eyJ 开头）", false); return; }
+  try{
+    const j = await apiPost("/api/account/add", {platform:"qwenwork", token:tok, name:($("#qwName").value||"").trim()});
+    if(j.ok){ say("✅ "+(j.msg||"已保存"), true); setTimeout(closeAdd, 900); await load(true, "qwenwork"); }
+    else { say("❌ "+(j.msg||"保存失败"), false); }
+  }catch(e){ say("❌ "+(e.message||e), false); }
+},
+  rcLogin: async ()=>{
+  const phone = ($("#rcPhone").value || "").trim();
+  const pwd = ($("#rcPwd").value || "");
+  const box = $("#rcTxt");
+  const say = (t, ok)=>{ if(box){ box.style.display="block"; box.textContent=t; box.style.color = ok?"var(--ink2)":"#dc2626"; } };
+  if(!/^1\d{10}$/.test(phone)){ addMsg("请填写 11 位手机号", false); return; }
+  if(pwd.length < 8){ addMsg("密码至少 8 位（上游下限）", false); return; }
+  say("正在登录…", true);
+  try{
+    const j = await apiPost("/api/account/add",
+      {platform:"raccoon", phone, password:pwd, name:($("#rcName").value||"").trim()});
+    if(j.ok){ say("✅ "+(j.msg||"已登录并保存"), true); setTimeout(closeAdd, 900); await load(true, "raccoon"); }
+    else { say("❌ "+(j.msg||"登录失败"), false); }
+  }catch(e){ say("❌ "+(e.message||e), false); }
+},
+  rcSave: async ()=>{
+  const tok = ($("#rcToken").value || "").trim();
+  const box = $("#rcTxt");
+  const say = (t, ok)=>{ if(box){ box.style.display="block"; box.textContent=t; box.style.color = ok?"var(--ink2)":"#dc2626"; } };
+  if(!tok){ addMsg("请先粘贴 access token（eyJ 开头）", false); return; }
+  try{
+    const j = await apiPost("/api/account/add",
+      {platform:"raccoon", token:tok, phone:($("#rcPhone").value||"").trim(),
+       name:($("#rcName").value||"").trim()});
+    if(j.ok){ say("✅ "+(j.msg||"已保存"), true); setTimeout(closeAdd, 900); await load(true, "raccoon"); }
+    else { say("❌ "+(j.msg||"保存失败"), false); }
+  }catch(e){ say("❌ "+(e.message||e), false); }
+},
+  tbImport: ()=> importLocal("tabbit", $("#tbName").value.trim()),
+  tbSave: async ()=>{
+  const cookie = ($("#tbCookie").value || "").trim();
+  const box = $("#tbTxt");
+  const say = (t, ok)=>{ if(box){ box.style.display="block"; box.textContent=t; box.style.color = ok?"var(--ink2)":"#dc2626"; } };
+  if(!cookie){ addMsg("请先粘贴 web.tabbit.com 登录后的完整 Cookie", false); return; }
+  if(!/eyJ[A-Za-z0-9_-]{5,}\./.test(cookie)){
+    addMsg("这串 Cookie 里没有登录 JWT（eyJ 开头）—— 请确认已登录网页版再复制", false); return;
+  }
+  const base = ($("#tbBase").value === "intl") ? "https://web.tabbit.ai" : "https://web.tabbit.com";
+  try{
+    const j = await apiPost("/api/account/add",
+      {platform:"tabbit", cookie, base, name:($("#tbName").value||"").trim()});
+    if(j.ok){ say("✅ "+(j.msg||"已保存"), true); setTimeout(closeAdd, 900); await load(true, "tabbit"); }
+    else { say("❌ "+(j.msg||"保存失败"), false); }
+  }catch(e){ say("❌ "+(e.message||e), false); }
+},
+  trImport: ()=> importLocal("trae", $("#trName").value.trim()),
+  wbBatchLogin: async ()=>{
+  const phones=$("#wbPhones").value.split(/\n+/).map(s=>s.trim()).filter(Boolean);
+  const codes=$("#wbCodes").value.split(/\n+/).map(s=>s.trim()).filter(Boolean);
+  if(!phones.length){ addMsg("请先填写手机号", false); return; }
+  if(phones.length!==codes.length){ addMsg("手机号与验证码数量不一致（"+phones.length+" vs "+codes.length+"）", false); return; }
+  addMsg("正在批量登录…", true);
+  const j = await apiPost("/api/account/wb_batch_login", {phones, codes});
+  addMsg("批量登录完成：\n"+(j.results||[]).map(d=>`${d.phone}: ${d.ok?"✓":"✗"} ${d.msg||""}`).join("\n"), true);
+  setTimeout(closeAdd, 1200); await load(true, "workbuddy");
+},
+  wbBatchSend: async ()=>{
+  const phones=$("#wbPhones").value.split(/\n+/).map(s=>s.trim()).filter(Boolean);
+  if(!phones.length){ addMsg("请先填写手机号（每行一个）", false); return; }
+  addMsg("正在批量发送…", true);
+  const j = await apiPost("/api/account/wb_batch_send", {phones});
+  addMsg("批量发送完成：\n"+(j.details||[]).map(d=>`${d.phone}: ${d.ok?"✓":"✗"} ${d.msg||""}`).join("\n"), j.ok);
+},
+  wbLogin: async ()=>{
+  const phone=$("#wbPhone").value.trim(), code=$("#wbCode").value.trim();
+  if(!phone||!code){ addMsg("手机号与验证码都要填", false); return; }
+  addMsg("正在登录…", true);
+  const j = await apiPost("/api/account/wb_login", {phone, code});
+  if(j.ok){ addMsg("✅ "+j.msg, true); setTimeout(closeAdd, 900); await load(true, "workbuddy"); }
+  else addMsg("❌ "+(j.msg||"登录失败"), false);
+},
+  wbSend: async ()=>{
+  const phone=$("#wbPhone").value.trim();
+  if(!phone){ addMsg("请先输入手机号", false); return; }
+  addMsg("正在发送验证码…", true);
+  const j = await apiPost("/api/account/wb_send", {phone});
+  addMsg(j.msg ? ("📩 "+j.msg) : (j.ok?"验证码已发送":"发送失败"), j.ok);
+},
+  wbaImport: ()=> importLocal("workbuddy_ai", $("#wbaName").value.trim()),
+  wbaLogin: async ()=>{
   if(!BACKEND_OK){ addMsg("未连接本地后端，无法发起网页登录", false); return; }
   const btn = $("#wbaLogin"), old = btn.textContent;
-  btn.disabled = true; btn.textContent = "🌐 正在打开登录窗口…";
+  btn.disabled = true; btn.textContent = "正在打开登录窗口…";
   addMsg("正在拉起浏览器，请在窗口里点 Google / GitHub / X 完成授权…", true);
   let j;
   try{
@@ -5479,22 +5768,284 @@ $("#wbaLogin") && $("#wbaLogin").addEventListener("click", async ()=>{
   if(txt) txt.style.display = "none";
   btn.disabled = false; btn.textContent = old;
   addMsg("⏰ 等待超时，请重新点一次登录按钮", false);
+},
+  zcImport: ()=> importLocal("zcode", $("#zcName").value.trim()),
+  zcOauth: ()=> startOauthLogin("zcode", (($("#zcName")||{}).value||"").trim())
+};
+let _accPid = "workbuddy", _accMode = "sms";
+
+/* 事件委托：表单片段会被按接入方式重建，不能再用一次性 addEventListener 绑在节点上。
+   → 所有弹窗按钮在 AM_HANDLERS 中登记 handler；渲染时给按钮打 data-am="1"，document 统一分派。 */
+function accBindDelegate(){
+  if(accBindDelegate._on) return;
+  accBindDelegate._on = true;
+  document.addEventListener("click", function(e){
+    const el = e.target && e.target.closest ? e.target.closest("button[id]") : null;
+    if(!el || !el.dataset || el.dataset.am !== "1") return;
+    const h = AM_HANDLERS[el.id];
+    if(typeof h === "function"){ h.call(el, e); }
+  });
+}
+function accMarkButtons(){
+  document.querySelectorAll("#addMask button[id]").forEach(function(b){
+    if(AM_HANDLERS[b.id]) b.dataset.am = "1";
+  });
+}
+
+function accSetColor(pid){
+  const d = document.querySelector("#addMask .acc-dialog"); if(!d) return;
+  d.style.setProperty("--pc", AM_PC[pid] || "#18181b");
+}
+function accCtx(pid){
+  return (STATE && STATE.platforms && STATE.platforms[pid]) || {};
+}
+function accOpen(){
+  const m = $("#addMask"); if(!m) return;
+  m.style.display = "flex";
+  var last = "";
+  try{ last = localStorage.getItem("add.lastTab") || ""; }catch(e){}
+  if(!document.querySelector('#addList .acc-item[data-tab="'+last+'"]')) last = "workbuddy";
+  accSelect(last);
+  clearAddMsg();
+}
+function accStepConfig(on){
+  const d = document.querySelector("#accDialog");
+  if(d) d.classList.toggle("acc-step-config", !!on);
+}
+function accSelect(pid, fromList){
+  _accPid = pid;
+  if(fromList) accStepConfig(true);
+  document.querySelectorAll("#addList .acc-item").forEach(t=>{
+    const on = t.dataset.tab === pid;
+    t.classList.toggle("on", on);
+    t.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  document.querySelectorAll("#accPane .acc-platform").forEach(p=>p.classList.toggle("on", p.dataset.acc === pid));
+  accSetColor(pid);
+  // 默认接入方式：该平台第一个方式
+  const modes = AM_MODES[pid] || [["sms","短信登录"]];
+  accMode(pid, modes[0][0]);
+  try{ localStorage.setItem("add.lastTab", pid); }catch(e){}
+}
+/* 单一表单条件渲染：只把当前 (pid, mode) 的表单片段写入 .acc-form，其余清空 */
+function accMode(pid, mode){
+  _accMode = mode;
+  const plat = document.querySelector('#accPane .acc-platform[data-acc="'+pid+'"]');
+  if(!plat) return;
+  plat.querySelectorAll(".mode-opt").forEach(b=>{
+    const on = b.dataset.mode === mode;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-checked", on ? "true" : "false");
+  });
+  document.querySelectorAll("#accPane .acc-form").forEach(f=>{
+    f.innerHTML = (f.dataset.form === pid) ? (AM_FORMS[pid + "|" + mode] || "") : "";
+  });
+  accMarkButtons();
+  clearAddMsg();
+}
+function accSubmit(){
+  const pid = _accPid, mode = _accMode;
+  const f = document.querySelector('#accPane .acc-form[data-form="'+pid+'"]');
+  const pick = (sel) => f ? f.querySelector(sel) : null;
+  if(mode === "local"){
+    const bid = {workbuddy_ai:"wbaImport",qoder:"qdImport",minimax:"mmImport",baidu_dumate:"dmImport",
+      doubao:"dbImport",trae:"trImport",zcode:"zcImport",codearts:"caImport",lingxi:"lxImport",
+      officeace:"oaImport",qwenwork:"qwImport",tabbit:"tbImport"}[pid];
+    const b = bid && document.getElementById(bid); if(b){ b.click(); return; }
+  }
+  // 其余方式：点击该方式的主按钮（保持原有处理函数与校验）
+  if(f){
+    const main = f.querySelector(".btn-main.sm");
+    if(main){ main.click(); return; }
+    const g = f.querySelector(".btn-ghost");
+    if(g){ g.click(); return; }
+  }
+  addMsg("当前接入方式没有可执行的操作", false);
+}
+/* 重新接线：因表单一度被 innerHTML 重建，按 id 绑定过的事件需再绑一次。
+   做法：统一在 document 上做事件委托，对 .btn-main.sm/.btn-ghost 的点击按 id 分派。
+   → 为避免与既有 addEventListener 重复触发，原绑定保留在主面板的静态节点；
+     这里仅对“从 AM_FORMS 注入”的节点补绑：给注入节点打 data-am-bound 防重。 */
+function amFilter(){
+  const srch = document.getElementById("addSearch");
+  const q = (srch ? srch.value : "").trim().toLowerCase();
+  let n = 0;
+  document.querySelectorAll("#addList .acc-item").forEach(function(b){
+    const txt = ((b.getAttribute("data-q") || b.textContent || "") + " " + (b.dataset.tab||"")).toLowerCase();
+    const hit = !q || txt.indexOf(q) >= 0;
+    b.style.display = hit ? "" : "none";
+    if(hit) n++;
+  });
+  const c = document.getElementById("addCount"); if(c) c.textContent = String(n);
+  const list = document.getElementById("addList");
+  if(!list) return;
+  let empty = list.querySelector(".acc-empty");
+  if(!n && q){
+    if(!empty){ empty = document.createElement("div"); empty.className = "acc-empty";
+      empty.textContent = "没有匹配的平台"; list.appendChild(empty); }
+  } else if(empty){ empty.remove(); }
+}
+function openAddRenew(pid, phone, name){
+  const m = $("#addMask"); if(m) m.style.display = "flex";
+  accSelect(pid); clearAddMsg();
+  const inp = document.getElementById(PHONE_INPUT[pid]);
+  const masked = (phone||"").indexOf("*") >= 0;
+  if(inp) inp.value = masked ? "" : phone;
+  if(masked){
+    addMsg("续期「"+name+"」：该账号记录的是脱敏手机号（"+phone+"），完整号码未保存过——请手动输入 11 位手机号后点「发送验证码」（成功后自动覆盖旧凭据，备注名保留）", false);
+    if(inp) inp.focus();
+    return;
+  }
+  addMsg("续期「"+name+"」：手机号已预填 "+phone+"，直接点「发送验证码」，收码后「登录并保存」即可（自动覆盖该账号旧凭据，备注名保留）", true);
+  if(inp) inp.focus();
+}
+function openAdd(){
+  const m = $("#addMask"); if(!m) return;
+  m.style.display = "flex";
+  var last = "";
+  try{ last = localStorage.getItem("add.lastTab") || ""; }catch(e){}
+  if(!document.querySelector('#addList .acc-item[data-tab="'+last+'"]')) last = "workbuddy";
+  accStepConfig(false);
+  accSelect(last); clearAddMsg();
+  const srch = document.getElementById("addSearch");
+  if(srch && srch.value){ srch.value = ""; amFilter(); }
+}
+function startRenew(pid, phone, name){ openAddRenew(pid, phone, name); }
+function closeAdd(){ const m = $("#addMask"); if(m) m.style.display = "none"; }
+function clearAddMsg(){ const x=$("#addMsg"); if(!x) return; x.textContent=""; x.className="acc-footmsg"; x.hidden=true; }
+function addMsg(m, ok){ const x=$("#addMsg"); if(!x) return; x.hidden=false; x.textContent=m; x.className="acc-footmsg "+((ok==="err"||ok===false)?"err":(ok?"ok":"err")); }
+function addMsgBusy(m){ const x=$("#addMsg"); if(!x) return; x.hidden=false; x.textContent=m; x.className="acc-footmsg bus"; }
+async function apiPost(path, body){
+  try{
+    const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    return await r.json();
+  }catch(e){
+    /* 后端不可达：返回结构化失败而不是抛异常，各按钮的既有 `if(j.ok)…else addMsg("❌ "+j.msg)`
+       分支即可给出可读提示，避免「点了没反应」 */
+    BACKEND_OK = false;
+    return {ok:false, msg:"未连接本地后端，请先运行「启动看板.bat」后重试"};
+  }
+}
+
+$("#btnAdd").addEventListener("click", openAdd);
+$("#addClose").addEventListener("click", closeAdd);
+/* 点击遮罩空白处关闭：必须「按下与抬起都在遮罩上」才算一次主动点击。
+   防止在输入框内拖选文本（如手机号）时指针拖出弹窗、走到 .tabpanes 滚动条/遮罩上
+   松手——浏览器会把 mousedown 目标(.tabpanes 等)与 mouseup 目标(遮罩)的共同祖先
+   #addMask 作为 click 目标，旧写法 e.target.id==="addMask" 于是误判成点击外部而
+   直接关掉整个弹窗。拖选/滚动条松手即使结束在遮罩上也不得关闭。 */
+(function(){
+  const mask = $("#addMask"); let downOnMask = false;
+  mask.addEventListener("mousedown", e=>{ downOnMask = (e.target === mask); });
+  mask.addEventListener("mouseup", e=>{ if(downOnMask && e.target === mask) closeAdd(); downOnMask = false; });
+  mask.addEventListener("click", e=>{ if(e.target === mask && downOnMask) closeAdd(); });
+})();
+/* Esc 关闭弹窗（点击遮罩 / 右上 ×之外的第三条退出路径） */
+document.addEventListener("keydown", e=>{
+  if(e.key==="Escape" && $("#addMask").style.display!=="none"){ e.preventDefault(); closeAdd(); }
 });
-/* OfficeACE：一键启动桌面端客户端（本地 API 未就绪时的兜底；正常点「发送验证码」也会自动拉起） */$("#oaLaunch") && $("#oaLaunch").addEventListener("click", async ()=>{
-  if(!BACKEND_OK){ addMsg("未连接本地后端，无法启动客户端", false); return; }
-  const btn = $("#oaLaunch");
-  const old = btn.textContent; btn.disabled = true; btn.textContent = "🚀 正在启动客户端…（最多 30 秒）";
-  addMsg("正在启动 OfficeACE 客户端并等待本地 API 就绪…", true);
-  let j;
-  try{ j = await apiPost("/api/officeace/launch", {}); }
-  catch(e){ j = {ok:false, msg:"启动请求失败："+(e.message||e)}; }
-  btn.disabled = false; btn.textContent = old;
-  if(j.ok){
-    addMsg("✅ " + (j.msg||"客户端已就绪") + "　现在可以点「📩 发送验证码」了。", true);
-  }else{
-    addMsg("❌ " + (j.msg||"未能启动客户端") + "　请手动双击 OfficeAce.exe（托盘里在跑即可）。", false);
+document.querySelectorAll("#addList .acc-item").forEach(t=>t.addEventListener("click", ()=>{
+  accSelect(t.dataset.tab, true);
+}));
+$("#accBack") && $("#accBack").addEventListener("click", function(){
+  accStepConfig(false);
+  const c = document.getElementById("accContent");
+  if(c) c.scrollTop = 0;
+});
+(function(){
+  const srch = document.getElementById("addSearch");
+  if(srch) srch.addEventListener("input", amFilter);
+  const list = document.getElementById("addList");
+  if(list) list.querySelectorAll(".acc-item").forEach(function(b){
+    b.setAttribute("data-q", (b.textContent||"").replace(/\s+/g," ").trim() + " " + (b.dataset.tab||""));
+  });
+})();
+$("#accCancel") && $("#accCancel").addEventListener("click", closeAdd);
+$("#accSubmit") && $("#accSubmit").addEventListener("click", accSubmit);
+document.addEventListener("click", function(e){
+  const b = e.target && e.target.closest ? e.target.closest("#accPane .mode-opt") : null;
+  if(!b) return;
+  const pid = b.closest(".acc-platform").dataset.acc;
+  accMode(pid, b.dataset.mode);
+});
+accBindDelegate();
+document.querySelectorAll("#accPane .acc-platform").forEach(function(p){
+  const pid = p.dataset.acc;
+  const fm = p.querySelector(".mode-opt");
+  if(fm) accMode(pid, fm.dataset.mode);
+});
+accSelect("workbuddy");
+
+document.addEventListener("change", function(e){
+  const el = e.target;
+  if(el && el.id === "wbBatchOn"){
+    const b = document.getElementById("wbBatch");
+    if(b) b.hidden = !el.checked;
   }
 });
+
+
+
+
+
+
+/* ── 从本地客户端一键导入凭据（推荐路径：确定性读取已登录的桌面端，不依赖浏览器登录） ── */
+async function importLocal(platform, nameVal){
+  if(!BACKEND_OK){
+    addMsg("未连接本地后端，无法读取本地凭据。请先双击运行「启动看板.bat」，刷新页面后重试。","err");
+    return;
+  }
+  addMsg("正在读取本地客户端登录态…", true);
+  const tname = PLAT_LOCAL_NAME[platform] || platform;
+  try{
+    const j = await apiPost("/api/account/import_local", {platform, name:nameVal});
+    if(j.ok){
+      const extra = (j.merged_from && j.merged_from.length) ? "（已合并同身份旧条目："+j.merged_from.join("、")+"）" : "";
+      let line = "✅ "+j.msg+"（已保存："+((j.names||[]).join("、")||"1 个账号")+"）"+extra;
+      if(typeof j.total==="number"){
+        line += "\n📇 "+tname+" 看板现有 "+j.total+" 个账号";
+        if(j.kept>0) line += "，其中 "+j.kept+" 个是本地客户端本次已不再暴露、但看板替你保留的";
+      }
+      addMsg(line, true);
+      setTimeout(closeAdd, 900); await load(true, platform);
+    }else{
+      addMsg("❌ "+j.msg, false);
+      addMsg("如确认已安装并登录「"+tname+"」桌面端，请打开桌面端登录一次后再点本按钮。", false);
+    }
+  }catch(e){
+    addMsg("❌ 读取本地凭据失败："+(e.message||e), false);
+  }
+}
+
+
+
+
+
+
+
+
+/* 千问办公：客户端凭据解密（推荐）或手动粘贴 JWT */
+
+
+/* 商汤小浣熊：手机号+密码登录（后端换网页会话 JWT），或粘贴 token 兜底 */
+
+
+/* Tabbit：登录态只能来自浏览器 Cookie —— 本地导入优先，手动粘贴兜底 */
+
+
+/* 豆包：从本地客户端导入（豆包电脑版定制 Chromium 的各 Profile Cookie 库，DPAPI 解密） */
+
+/* 豆包：手动粘贴 Cookie（兜底路径；推荐「从本地客户端导入」或「网页登录」） */
+
+/* 豆包：网页登录（弹可见浏览器，用户手动登录 → 抓整条 Cookie 落盘）
+   后端 browser_login('doubao') 打开 www.doubao.com/chat/，全程不代点，
+   检测到 sessionid / sessionid_ss 落地即抓整条 Cookie 保存 */
+
+/* WorkBuddy AI（国际版）：网页 OAuth 登录（Google / GitHub / X）
+   后端弹可见 Chromium → 用户授权 → 拦截 /console/login/enterprise 的 accessToken 落盘 */
+
+
+/* OfficeACE：一键启动桌面端客户端（本地 API 未就绪时的兜底；正常点「发送验证码」也会自动拉起） */
 
 /* ── 浏览器辅助登录（备用：未装桌面客户端时使用，受网络/滑块影响不稳定） ── */
 /* ── 手机号登录（OAuth 设备码授权）：弹授权网页 → 手机号+短信验证码 → 自动回填 ──
@@ -5559,7 +6110,7 @@ async function startOauthLogin(platform, nameVal){
   if(box) box.style.display="none";
   addMsg("⏰ 授权超时，请重新点一次登录按钮", false);
 }
-$("#zcOauth").addEventListener("click", ()=> startOauthLogin("zcode", (($("#zcName")||{}).value||"").trim()));
+
 /* ── 手机号 + 短信验证码直登 ──
    后端拉起可见 Chromium 打开 MiniMax 授权页，代填手机号 / 代点「获取验证码」/
    代填验证码 / 代点「立即登录」/ 代点「授权」，最后轮询拿正式令牌落盘。
@@ -5678,13 +6229,13 @@ async function smsPoll(platform, jobId){
   }
   if(SMS_JOBS[platform] === jobId) delete SMS_JOBS[platform];
   if(txt) txt.style.display = "none";
-  addMsg("⏰ 登录超时，请重新点「📩 发送验证码」", false);
+  addMsg("⏰ 登录超时，请重新点「发送验证码」", false);
 }
 /* 第②步：提交验证码 → 后端弹窗代填 + 代点登录 → 自动抓取登录态落盘 */
 async function smsLogin(platform){
   const U = SMS_UI[platform] || {};
   const jobId = SMS_JOBS[platform];
-  if(!jobId || jobId === "pending"){ addMsg("请先点「📩 发送验证码」", false); return; }
+  if(!jobId || jobId === "pending"){ addMsg("请先点「发送验证码」", false); return; }
   const code = _uiVal(U.code);
   if(!/^\d{4,8}$/.test(code)){ addMsg("请填写短信验证码（4-8 位数字）", false); return; }
   let j;
@@ -5697,11 +6248,21 @@ async function smsLogin(platform){
 }
 for(const P of Object.keys(SMS_UI)){
   const U = SMS_UI[P];
-  const bSend=$(U.send), bLogin=$(U.login), bCode=$(U.code);
-  if(bSend) bSend.addEventListener("click", ()=> smsSend(P));
-  if(bLogin) bLogin.addEventListener("click", ()=> smsLogin(P));
-  if(bCode) bCode.addEventListener("keydown", e=>{ if(e.key === "Enter") smsLogin(P); });
+  // 表单会被按接入方式重建 → 不能把监听绑在“当时的节点”上；登记到 AM_HANDLERS，由 document 委托分派
+  if(U.send) AM_HANDLERS[U.send.slice(1)] = function(){ return smsSend(P); };
+  if(U.login) AM_HANDLERS[U.login.slice(1)] = function(){ return smsLogin(P); };
+
 }
+
+document.addEventListener("keydown", function(e){
+  if(e.key !== "Enter") return;
+  const el = e.target;
+  if(!el || !el.id) return;
+  for(const P of Object.keys(SMS_UI)){
+    const U = SMS_UI[P];
+    if(U.code && U.code.slice(1) === el.id){ e.preventDefault(); smsLogin(P); return; }
+  }
+});
 
 /* 修改备注名：点卡片名旁的 ✏ 或详情区按钮 → 就地变成输入框，Enter 保存 / Esc 取消 */
 async function startRename(btn){
@@ -5836,6 +6397,37 @@ document.querySelectorAll("[data-help]").forEach(el => {
   el.setAttribute("aria-label", tip || "说明");
   el.setAttribute("tabindex", "0");
 });
+
+/* ── 右下角「回到顶部」：滚动超过 360px 淡入；点击后快速平滑回顶 ── */
+(function(){
+  const btn = document.getElementById("toTop");
+  if (!btn) return;
+  const THRESHOLD = 360;
+  let ticking = false;
+  function sync(){
+    ticking = false;
+    btn.classList.toggle("show", (window.scrollY || document.documentElement.scrollTop || 0) > THRESHOLD);
+  }
+  window.addEventListener("scroll", () => {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(sync);
+  }, { passive: true });
+  sync();
+  btn.addEventListener("click", () => {
+    /* 用户要求「立马快速」：自己控制缓动（约 320ms），比原生 smooth（约 500ms 且受系统设置影响）更快 */
+    const start = window.scrollY || document.documentElement.scrollTop || 0;
+    if (start <= 0) return;
+    const DUR = 320;
+    const t0 = performance.now();
+    function step(now){
+      const p = Math.min(1, (now - t0) / DUR);
+      window.scrollTo(0, Math.round(start * (1 - p * p * p)));  // easeOutCubic
+      if (p < 1) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  });
+})();
 </script>
 </body>
 </html>

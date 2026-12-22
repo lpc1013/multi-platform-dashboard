@@ -364,6 +364,17 @@ def manual_browser_claim(platform, tokens, progress=None, auto_slider=False):
         return False, "打开手动领取页异常：" + str(e)[:160], None
 
 
+def claim_via_browser(platform, tokens, progress=None):
+    """「一键签到」统一入口（2026-12-22 用户定案：小浣熊一键签到只有一个签到接口）。
+
+    = 用已存登录态拉起浏览器 → 自动点领取入口 → 拟人拖滑块 → 成功即关窗；
+    失败/超时把窗口留给用户手动拖（deadline 内）。所有平台的一键签到都走这里，
+    不再各写各的（原 manual_browser_claim 保留为同一实现的手动变体）。
+    返回 (ok, msg, url)。
+    """
+    return manual_browser_claim(platform, tokens, progress=progress, auto_slider=True)
+
+
 # ───────────────────────── 滑块自动拖动（auto_slider）─────────────────────────
 # 根据 GitHub 社区实测（zujuan 阿里云滑块方案、slider-captcha-lab、aliyun-captcha-auto-slide）：
 #   1) 阿里云「请按住滑块，拖动到最右边」**无缺口**，答案就是拖到轨道最右：distance =
@@ -776,12 +787,64 @@ def _click_signin_btn(page, texts):
 
 
 def _wbai_profile_dir():
-    """浏览器登录专用持久 profile：登录态留在这里，下次点登录可免密直接过 SSO。"""
+    """浏览器登录专用持久 profile 目录（由调用方每次新建临时 profile 使用）。"""
     try:
         import data_dir
         return data_dir.path("wbai_browser_profile")
     except Exception:
         return os.path.join(os.path.expanduser("~"), ".wbai_browser_profile")
+
+
+def _wbai_wipe_login_cookies(ctx):
+    """清掉持久 profile 里残留的登录态 cookie（GitHub / workbuddy.ai 域）。
+
+    2026-12-22 事故：profile 里留着上次 GitHub 登录的 user_session 等 cookie，
+    每次点「网页登录」都被静默 SSO 自动登回同一个账号（lql），用户在登录页
+    根本来不及选别的账号就被抓走。登录入口必须从干净会话开始。
+
+    注意：Playwright 的 clear_cookies() 不接受 cookies= 参数（旧版本），
+    支持 domain= 参数 → 按域清；两种写法都失败则逐域兜底。
+    """
+    doms = set()
+    try:
+        for c in list(ctx.cookies()):
+            dom = (c.get("domain") or "").lower()
+            if dom.endswith("github.com") or dom.endswith("workbuddy.ai"):
+                doms.add(c.get("domain") or "")
+    except Exception:
+        return 0
+    n = 0
+    for d in doms:
+        try:
+            ctx.clear_cookies(domain=d)
+            n += 1
+        except Exception:
+            try:
+                ctx.clear_cookies(d)
+                n += 1
+            except Exception:
+                pass
+    return n
+
+
+def _wbai_wipe_profile_storage(profile_dir):
+    """删掉持久 profile 的登录相关存储（Storage 状态 / Local Storage / 缓存），
+    保留浏览器基础文件，确保下一次登录页是全新会话。返回删掉的文件数。"""
+    import shutil
+    targets = [
+        os.path.join(profile_dir, "Default", "Local Storage"),
+        os.path.join(profile_dir, "Default", "Session Storage"),
+        os.path.join(profile_dir, "Default", "IndexedDB"),
+    ]
+    n = 0
+    for p in targets:
+        if os.path.isdir(p):
+            try:
+                shutil.rmtree(p, ignore_errors=True)
+                n += 1
+            except Exception:
+                pass
+    return n
 
 
 def _wbai_validate(tok):
@@ -810,10 +873,20 @@ def _wbai_claims(tok):
 def _wbai_login(progress):
     """WorkBuddy AI 网页登录：弹可见 Chromium → 用户点 GitHub 授权 →
     拦截 /console/login/enterprise 的 accessToken/refreshToken 响应。
-    返回 (ok, msg, json 字符串凭据)。"""
+    返回 (ok, msg, json 字符串凭据)。
+
+    2026-12-22 修复「每次添加都直接带出 lql」：登录用「每次新建的临时 profile」，
+    不沿用上次的登录态——否则 GitHub/Keycloak 残留 cookie 会静默 SSO 自动登回
+    上一次的账号，用户来不及选择。登录窗口关掉即销毁，不留任何会话。
+    """
+    import shutil
+    import tempfile
+    profile_dir = tempfile.mkdtemp(prefix="wbai_login_")
+
     try:
         from playwright.sync_api import sync_playwright  # noqa
     except Exception:
+        shutil.rmtree(profile_dir, ignore_errors=True)
         return False, _install_hint(), None
 
     progress("opening", "已打开浏览器，请点「GitHub」完成授权（窗口里操作，最多等 5 分钟）…")
@@ -829,7 +902,7 @@ def _wbai_login(progress):
     try:
         with sync_playwright() as p:
             ctx = p.chromium.launch_persistent_context(
-                _wbai_profile_dir(), headless=False,
+                profile_dir, headless=False,
                 viewport={"width": 1180, "height": 860},
                 args=["--disable-blink-features=AutomationControlled"])
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -882,7 +955,11 @@ def _wbai_login(progress):
             except Exception:
                 pass
     except Exception as e:
+        shutil.rmtree(profile_dir, ignore_errors=True)
         return False, "浏览器登录异常：" + str(e)[:160], None
+
+    # 登录窗口关闭即销毁临时 profile，不留任何会话残留
+    shutil.rmtree(profile_dir, ignore_errors=True)
 
     if not hit:
         return False, "等待登录超时（5 分钟）。请在弹出的浏览器里点 GitHub 完成授权后重试。", None

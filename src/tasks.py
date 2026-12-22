@@ -155,6 +155,8 @@ def _collect_pids(pids):
     现在到 `DASHBOARD_READ_TIMEOUT`（默认 8s）就收工：已回来的用新值，没回来的
     沿用上一轮快照并标 stale_read，后台线程自行超时——用户看到的刷新时间因此有上界。
     """
+    # 2026-12-22 统一通道标记：平台声明 browser_claim → pinfo 带 browser_claim=True，
+    # 前端「每日签到」按钮据此走异步作业 + 浏览器自动滑块（小浣熊）。
     pinfos, loaded = {}, []
     for pid in pids:
         mod = PLATFORMS[pid]
@@ -167,6 +169,10 @@ def _collect_pids(pids):
         pinfos[pid] = {"id": pid, "label": getattr(mod, "LABEL", pid),
                        "tasks": getattr(mod, "TASKS", []),
                        "has_credentials": has, "accounts": []}
+        # 平台声明了 browser_claim（小浣熊）→ 前端「签到」走异步作业 + 浏览器自动滑块；
+        # 未声明的平台继续同步 HTTP 签到。2026-12-22 统一通道标记。
+        if callable(getattr(mod, "browser_claim", None)):
+            pinfos[pid]["browser_claim"] = True
         for nm, ent in accs.items():
             loaded.append((pid, nm, mod, ent))
 
@@ -361,7 +367,16 @@ def run_tasks(platform, names=None, tasks=("checkin",), chat_text=None, job=None
         return {"ok": False, "error": "无可执行账号", "results": []}
 
     job_lock = threading.Lock()   # 多账号并发时保护 job["steps"]/["done"] 的读改写
+    browser_fn = getattr(mod, "browser_claim", None)
 
+    def _browser_cb(acct_name):
+        """浏览器签到（Playwright）的进度 → 任务 job（progress bar 用）。"""
+        def cb(status, text):
+            if job is not None:
+                job["current_name"] = acct_name
+                job["current_task"] = "签到（浏览器自动滑块）"
+                job["status_text"] = str(text or "")
+        return cb
     def run_one(name):
         ent = accs[name]
         item = {"name": name, "ok": True, "steps": []}
@@ -370,7 +385,13 @@ def run_tasks(platform, names=None, tasks=("checkin",), chat_text=None, job=None
                 job["current_name"] = name
                 job["current_task"] = tk
             try:
-                r = mod.run_task(name, ent, tk)
+                if callable(browser_fn):
+                    # 平台声明了 browser_claim（如小浣熊必须浏览器过滑块）→ 统一走它，
+                    # 不重复跑一遍 app 层的 run_task
+                    ok_, msg_ = browser_fn(name, ent, progress=_browser_cb(name))
+                    r = {"ok": bool(ok_), "msg": msg_}
+                else:
+                    r = mod.run_task(name, ent, tk)
             except Exception as e:
                 r = {"ok": False, "msg": sanitize_client_message(503, str(e))[:120]}
             st = {"task": tk, "ok": bool(r.get("ok")),
@@ -406,10 +427,13 @@ def run_tasks(platform, names=None, tasks=("checkin",), chat_text=None, job=None
         threading.Thread(target=collect_state, kwargs={"force": True, "scope": platform},
                          daemon=True, name="state-posttask").start()
         return {"ok": True, "results": results, "state": None}
-
-    # 同步任务（单账号按钮）：只重读本平台（秒级），替代原先的全平台重读
-    collect_state(force=True, scope=platform)
-    return {"ok": True, "results": results, "state": collect_state(force=False)}
+    # 同步任务（单账号按钮）：只重读本平台（秒级），替代原先的全平台重读。
+    # 单测/回放时可置 DASHBOARD_SKIP_POST_REFRESH=1 跳过这一步（否则会等一轮真实
+    # 网络采集 + 8s 软超时，一个纯逻辑测试要跑 15s）。
+    if not os.environ.get("DASHBOARD_SKIP_POST_REFRESH"):
+        collect_state(force=True, scope=platform)
+        return {"ok": True, "results": results, "state": collect_state(force=False)}
+    return {"ok": True, "results": results, "state": None}
 
 
 JOBS = {}
@@ -483,6 +507,9 @@ def _new_blogin(platform, name):
 
 # 2026-12-21 小浣熊「一键签到」作业（手动签到页 + 自动拖滑块）：与 BLOGINS 同构，
 # 但独立命名空间（claim1/claim2…），避免前端按 /api/.../browser_login_status 轮询时串台。
+# 2026-12-22 用户定案：小浣熊不再有独立的一键签到通道 → 全部并入 /api/run 的
+# browser_claim 统一通道；CLAIM_JOBS / _run_claim_job 保留为兼容层（无调用方），
+# 避免外部脚本引用旧符号时炸掉；新代码不要再用它们。
 CLAIM_JOBS = {}
 _claim_seq = itertools.count(1)
 _claim_lock = threading.Lock()

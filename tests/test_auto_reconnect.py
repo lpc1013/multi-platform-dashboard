@@ -147,7 +147,7 @@ class TestRelayAutoReconnect(unittest.TestCase):
                ("acct", iter(_sse("你", "好")))]
         with mock.patch.object(ox, "_open_pool", side_effect=_seq_opener(seq)), \
              mock.patch("server.log"):
-            ox.relay(h, {"model": "x", "messages": []})
+            ox.relay(h, {"model": "CA-x", "messages": []})
         self.assertEqual(h.sent[0][0], 200)
         self.assertEqual(h.sent[0][1]["choices"][0]["message"]["content"], "你好")
         self.assertFalse(seq)                          # 确实重试到了第二个
@@ -163,7 +163,7 @@ class TestRelayAutoReconnect(unittest.TestCase):
 
         with mock.patch.object(ox, "_open_pool", side_effect=boom), \
              mock.patch("server.log"):
-            ox.relay(h, {"model": "x", "messages": []})
+            ox.relay(h, {"model": "CA-x", "messages": []})
         self.assertEqual(h.sent[0][0], 429)
         self.assertIn("已自动重连", h.sent[0][1]["error"]["message"])
         self.assertEqual(len(calls), ox.AUTO_RETRY_MAX + 1)   # 首次 + 14 次重连
@@ -179,7 +179,7 @@ class TestRelayAutoReconnect(unittest.TestCase):
 
         with mock.patch.object(ox, "_open_pool", side_effect=boom), \
              mock.patch("server.log"):
-            ox.relay(h, {"model": "x", "messages": []})
+            ox.relay(h, {"model": "CA-x", "messages": []})
         self.assertEqual(h.sent[0][0], 402)
         self.assertEqual(len(calls), 1)
         self.assertNotIn("已自动重连", h.sent[0][1]["error"]["message"])
@@ -194,7 +194,7 @@ class TestRelayAutoReconnect(unittest.TestCase):
 
         with mock.patch.object(ox, "_open_pool", side_effect=boom), \
              mock.patch("server.log"):
-            ox.relay(h, {"model": "x", "messages": []})
+            ox.relay(h, {"model": "CA-x", "messages": []})
         self.assertEqual(h.sent[0][0], 400)
         self.assertEqual(len(calls), 1)
 
@@ -206,7 +206,7 @@ class TestRelayAutoReconnect(unittest.TestCase):
                ("acct", iter(_sse("你", "好")))]
         with mock.patch.object(ox, "_open_pool", side_effect=_seq_opener(seq)), \
              mock.patch("server.log"):
-            ox.relay(h, {"model": "x", "stream": True, "messages": []})
+            ox.relay(h, {"model": "CA-x", "stream": True, "messages": []})
         self.assertEqual(h.sent, [])                   # 开了流就不再发 HTTP 状态行
         self.assertEqual([c for c in h.chunks if c[0] == "HEAD"], [("HEAD", 200)])
         self.assertTrue(any(isinstance(c, bytes) and b"auto-reconnecting" in c
@@ -226,7 +226,7 @@ class TestRelayAutoReconnect(unittest.TestCase):
             with mock.patch.object(ox, "_CA_QUEUE_WAIT", 1.5), \
                  mock.patch("server.log"):
                 h = _FakeHandler()
-                ox.relay(h, {"model": "x", "messages": []})
+                ox.relay(h, {"model": "CA-x", "messages": []})
             self.assertEqual(h.sent[0][0], 429)
             self.assertIn("排队", h.sent[0][1]["error"]["message"])
         finally:
@@ -242,7 +242,7 @@ class TestRelayAutoReconnect(unittest.TestCase):
             with mock.patch.object(ox, "_CA_QUEUE_WAIT", 3.5), \
                  mock.patch("server.log"):
                 h = _FakeHandler()
-                ox.relay(h, {"model": "x", "stream": True, "messages": []})
+                ox.relay(h, {"model": "CA-x", "stream": True, "messages": []})
             self.assertEqual(h.sent, [])
             self.assertTrue(any(isinstance(c, bytes) and b"queued for CodeArts" in c
                                 for c in h.chunks), h.chunks)
@@ -261,7 +261,7 @@ class TestRelayAutoReconnect(unittest.TestCase):
                ("acct", iter(_sse("好")))]
         with mock.patch.object(ox, "_open_pool", side_effect=_seq_opener(seq)), \
              mock.patch("server.log"):
-            ox.relay(h, {"model": "x", "messages": []})
+            ox.relay(h, {"model": "CA-x", "messages": []})
         self.assertEqual(h.sent[0][0], 200)
         self.assertFalse(seq)
 
@@ -274,7 +274,7 @@ class TestRelayAutoReconnect(unittest.TestCase):
 
         with mock.patch.object(ox, "_open_pool", side_effect=boom), \
              mock.patch("server.log"):
-            ox.relay(h2, {"model": "x", "messages": []})
+            ox.relay(h2, {"model": "CA-x", "messages": []})
         self.assertEqual(h2.sent[0][0], 502)           # bug 立即暴露，不重试
         self.assertEqual(len(calls), 1)
 
@@ -302,7 +302,7 @@ class TestPoolFirstFrameSwitch(unittest.TestCase):
         with mock.patch.object(ox, "_pool_ents", side_effect=lambda p: self._ents()), \
              mock.patch.object(ox, "_pool_open", side_effect=fake_open), \
              mock.patch("server.log"):
-            name, lines = ox._open_pool("codearts", {"model": "x", "messages": []})
+            name, lines = ox._open_pool("codearts", {"model": "CA-x", "messages": []})
         self.assertEqual(name, "acctB")
         self.assertEqual(opened, ["acctA", "acctB"])
 
@@ -319,10 +319,34 @@ class TestPoolFirstFrameSwitch(unittest.TestCase):
         with mock.patch.object(ox, "_pool_ents", side_effect=lambda p: self._ents()), \
              mock.patch.object(ox, "_pool_open", side_effect=fake_open), \
              mock.patch("server.log"):
-            name, lines = ox._open_pool("codearts", {"model": "x", "messages": []})
+            name, lines = ox._open_pool("codearts", {"model": "CA-x", "messages": []})
         self.assertEqual(opened, ["acctA"])            # 只打了一次：不换号
         first = next(lines)
         self.assertIn("InferHub.001001009.400", first)
+
+
+    def test_empty_stream_closes_iterator(self):
+        """空流分支必须 close 上游迭代器（2026-12-22 修的资源泄漏回归）。"""
+        closed = {"acctA": 0, "acctB": 0}
+
+        class _It:
+            def __init__(self, tag):
+                self.tag = tag
+            def __iter__(self):
+                return iter([])          # 空流：无任何非空行
+            def close(self):
+                closed[self.tag] += 1
+
+        def fake_open(prov, name, ent, body):
+            return _It(name)
+
+        with mock.patch.object(ox, "_pool_ents", side_effect=lambda p: self._ents()), \
+             mock.patch.object(ox, "_pool_open", side_effect=fake_open), \
+             mock.patch("server.log"):
+            with self.assertRaises(ox.UpstreamError):
+                ox._open_pool("codearts", {"model": "CA-x", "messages": []})
+        self.assertEqual(closed["acctA"], 1, "空流迭代器必须 close")
+        self.assertEqual(closed["acctB"], 1, "空流迭代器必须 close")
 
 
 class TestDsflashPoolRetryable(unittest.TestCase):
@@ -374,6 +398,30 @@ class TestDsflashPoolRetryable(unittest.TestCase):
                 ox._open_dsflash_pool({"model": "ds-flash", "messages": []})
         self.assertEqual(cm.exception.status, 503)
         self.assertTrue(ox._retryable_err(cm.exception.status, cm.exception.message))
+
+
+class TestChatStreamErrorCloses(unittest.TestCase):
+    """_chat_stream 的 >=400 错误响应必须 close（2026-12-22 资源泄漏回归）。"""
+
+    def test_http_error_closes_response(self):
+        closed = {"n": 0}
+
+        class _R:
+            status_code = 429
+            text = "rate limited"
+
+            def close(self):
+                closed["n"] += 1
+
+            def iter_lines(self, **k):
+                yield ""
+
+        with mock.patch.object(ox, "cap") as cap, \
+                mock.patch.object(ox.requests, "post", return_value=_R()):
+            cap.sign_headers.return_value = {}
+            with self.assertRaises(ox.UpstreamError):
+                list(ox._chat_stream(_ENT, {"model": "x", "messages": []}))
+        self.assertEqual(closed["n"], 1, "HTTP 错误响应必须 close")
 
 
 if __name__ == "__main__":

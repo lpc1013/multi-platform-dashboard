@@ -751,15 +751,40 @@ def chat_stream(ent, openai_body, timeout=CHAT_TIMEOUT):
                 raise UpstreamError(502, "Tabbit 聊天请求失败：%s" % str(e)[:150])
         try:
             if r.status_code == 499:             # 签名 key 失效：刷新重试一次
+                # stream=True：旧响应（499 错误体）读完后 close，避免连接占用到 GC（2026-12-22 补）
+                try:
+                    r.text
+                except Exception:
+                    pass
+                try:
+                    r.close()
+                except Exception:
+                    pass
                 _invalidate_sign_key(ent)
                 k = fetch_sign_key(ent, force=True)
                 r = _post(k, body)
             if r.status_code >= 400:
-                st, msg = _map_upstream_error(r.status_code, r.text[:300])
+                try:
+                    txt = r.text[:300]
+                except Exception:
+                    txt = ""
+                try:
+                    r.close()
+                except Exception:
+                    pass
+                st, msg = _map_upstream_error(r.status_code, txt)
                 raise UpstreamError(st, msg)
             ct = r.headers.get("content-type") or ""
             if "event-stream" not in ct:
-                st, msg = _map_upstream_error(r.status_code, r.text[:300])
+                try:
+                    txt = r.text[:300]
+                except Exception:
+                    txt = ""
+                try:
+                    r.close()
+                except Exception:
+                    pass
+                st, msg = _map_upstream_error(r.status_code, txt)
                 raise UpstreamError(502, "Tabbit 响应非 SSE（%s）：%s"
                                     % (ct[:60], msg[:150]))
         except UpstreamError:

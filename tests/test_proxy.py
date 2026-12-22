@@ -185,8 +185,9 @@ class TestRelayAggregate(unittest.TestCase):
         h = _FakeHandler()
         # ⚠ model 不能用 deepseek-v4.1-flash：它是 DS-Flash 统一池别名，会路由进
         # 池子（选中哪个平台由进程级轮转计数器决定，测试间会互相污染）。这里测的是
-        # 非流式聚合本身，用 CodeArts 直连模型（非池别名）。
-        body = {"model": "deepseek-v4-flash-0731", "stream": False,
+        # 非流式聚合本身，用 CodeArts 直连模型（非池别名）——2026-12-22 起无前缀
+        # 模型直接 400 model_prefix_required，必须带 CA- 前缀。
+        body = {"model": "CA-deepseek-v4-flash-0731", "stream": False,
                 "messages": [{"role": "user", "content": "hi"}]}
         with mock.patch.object(ox, "_load_ent", return_value=("acct", _ENT)), \
              mock.patch.object(ox, "_chat_stream", return_value=iter(_sse(
@@ -199,6 +200,7 @@ class TestRelayAggregate(unittest.TestCase):
         self.assertEqual(out["choices"][0]["message"]["content"], "你好")
         self.assertEqual(out["choices"][0]["finish_reason"], "stop")
         self.assertEqual(out["usage"]["total_tokens"], 10)
+        # relay 剥掉 CA- 前缀后，响应/记账里是上游真名（与原行为一致）
         self.assertEqual(out["model"], "deepseek-v4-flash-0731")
         mlog.assert_called_once()                    # 记账必须落一条
         self.assertIn("tokens=7/3/10", mlog.call_args[0][0])
@@ -218,7 +220,7 @@ class TestRelayAggregate(unittest.TestCase):
         with mock.patch.object(ox, "_load_ent", return_value=("acct", _ENT)), \
              mock.patch.object(ox, "_chat_stream", return_value=iter(lines)), \
              mock.patch("server.log") as mlog:
-            ox.relay(h, {"model": "x", "stream": True, "messages": []})
+            ox.relay(h, {"model": "CA-x", "stream": True, "messages": []})
         self.assertIn("tokens=7/3/10", mlog.call_args[0][0])   # 不能是 0/0/0
 
     def test_upstream_error_passthrough(self):
@@ -230,7 +232,7 @@ class TestRelayAggregate(unittest.TestCase):
              mock.patch.object(ox, "_chat_stream",
                                side_effect=ox.UpstreamError(429, "额度用尽")), \
              mock.patch("server.log"):
-            ox.relay(h, {"model": "x", "messages": []})
+            ox.relay(h, {"model": "CA-x", "messages": []})
         self.assertEqual(h.sent[0][0], 429)
         msg = h.sent[0][1]["error"]["message"]
         self.assertNotIn("额度用尽", msg)          # 原始文案不得透传
@@ -243,7 +245,7 @@ class TestRelayAggregate(unittest.TestCase):
              mock.patch.object(ox, "_chat_stream",
                                side_effect=ox.UpstreamError(429, raw)), \
              mock.patch("server.log"):
-            ox.relay(h2, {"model": "x", "messages": []})
+            ox.relay(h2, {"model": "CA-x", "messages": []})
         m2 = h2.sent[0][1]["error"]["message"]
         self.assertNotIn("14018", m2)
         self.assertNotIn("Credits exhausted", m2)
@@ -296,7 +298,7 @@ class TestRelayAggregate(unittest.TestCase):
         with mock.patch.object(ox, "_load_ent", return_value=("acct", _ENT)), \
              mock.patch.object(ox, "_chat_stream", return_value=iter([err_line])), \
              mock.patch("server.log") as mlog:
-            ox.relay(h, {"model": "x", "stream": False, "messages": []})
+            ox.relay(h, {"model": "CA-x", "stream": False, "messages": []})
         self.assertEqual(h.sent[0][0], 502)
         self.assertIn("The chat messages is required.",
                       h.sent[0][1]["error"]["message"])
@@ -308,9 +310,25 @@ class TestRelayAggregate(unittest.TestCase):
         # 2026-10-19 起 codearts 走统一账号池：凭据过期报错来自 _pool_ents（非 _load_ent）
         with mock.patch.object(ox, "_pool_ents",
                                side_effect=ox.UpstreamError(503, "凭证已过期")):
-            ox.relay(h, {"model": "x", "messages": []})
+            ox.relay(h, {"model": "CA-x", "messages": []})
         self.assertEqual(h.sent[0][0], 503)          # 503 原样透传给客户端
         self.assertEqual(h.chunks, [])
+
+    def test_unprefixed_model_rejected_with_400(self):
+        """2026-12-22 用户定案：CodeArts 不再当默认上游——无前缀 model 必须 400
+        提示加前缀（model_prefix_required），不再按字面丢给华为网关撞
+        TM.000010051 被误读成「模型不存在」。"""
+        for m in ("glm-5.3", "deepseek-v4-flash-0731", "chat-max", ""):
+            h = _FakeHandler()
+            with mock.patch("server.log"):
+                ox.relay(h, {"model": m, "messages": []})
+            self.assertEqual(h.sent[0][0], 400, m)
+            err = h.sent[0][1]["error"]
+            self.assertEqual(err["code"], "model_prefix_required", m)
+            self.assertIn("CA-", err["message"], m)
+        # ds-flash 系列与 wb: 旧写法仍合法，不带前缀也不被拒
+        self.assertEqual(ox.route_of("ds-flash"), "dsflash")
+        self.assertEqual(ox.route_of("wb:auto"), "wbai")
 
 
 class TestWbaiPool(unittest.TestCase):
@@ -603,13 +621,26 @@ class TestWbaiFreeChain(unittest.TestCase):
         for m in ox.WBAI_AUTO_CHAIN:
             self.assertIn(m, chain)
 
-    def test_unparsable_6004_cools_24h_not_5h(self):
-        # 免费模型的 6004 是 24h token 窗口；5 小时那一档是付费模型的次数窗口
+    def test_unparsable_6004_cools_ladder_not_24h(self):
+        # 2026-12-22（P2）：解析不到重置时刻不再一次锁 24h——改为阶梯
+        # 600s 起、逐次翻倍、封顶 24h（上限不变，但恢复更快、能自证）。
+        ox._WBAI_ML_BACKOFF.clear()
         tag = ox._wbai_ml_limit("A", "hy3", "usage exceeds frequency limit")
         self.assertIn("约", tag)
         remain = ox._WBAI_ML_COOL[("A", "hy3")] - ox.time.time()
-        self.assertGreater(remain, 23 * 3600)
-        self.assertLessEqual(remain, 24 * 3600 + 5)
+        self.assertGreaterEqual(remain, ox._WBAI_ML_COOL_BASE - 2)
+        self.assertLessEqual(remain, ox._WBAI_ML_COOL_BASE + 5)
+        # 再撞一次 → 翻倍；连撞到封顶后不再增长
+        ox._wbai_ml_limit("A", "hy3", "usage exceeds frequency limit")
+        self.assertAlmostEqual(ox._WBAI_ML_BACKOFF[("A", "hy3")], 1200, delta=2)
+        for _ in range(12):
+            ox._wbai_ml_limit("A", "hy3", "usage exceeds frequency limit")
+        self.assertLessEqual(ox._WBAI_ML_BACKOFF[("A", "hy3")], 24 * 3600)
+        self.assertGreaterEqual(ox._WBAI_ML_BACKOFF[("A", "hy3")], 24 * 3600 - 2)
+        # 冷却到期放回池后，阶梯作废（下次从 600s 重新算）
+        ox._WBAI_ML_COOL[("A", "hy3")] = ox.time.time() - 1
+        self.assertFalse(ox._wbai_ml_hit("A", "hy3"))
+        self.assertNotIn(("A", "hy3"), ox._WBAI_ML_BACKOFF)
 
 
 class TestWbaiWaitRetry(unittest.TestCase):

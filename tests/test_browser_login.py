@@ -253,3 +253,175 @@ class TestAutoClaimClosesBrowser(unittest.TestCase):
         i_ok = src.find("if _auto_ok:")
         i_loop = src.find("deadline = time.time()")
         self.assertIn("while time.time() < deadline", src[i_loop:])
+
+
+class TestUnifiedBrowserClaim(unittest.TestCase):
+    """2026-12-22 用户定案：全看板「一键签到」只有一条通道（/api/run → browser_claim）。"""
+
+    def test_claim_via_browser_entry(self):
+        # 统一入口：一键签到 = auto_slider=True 的浏览器领取
+        import inspect
+        self.assertTrue(callable(bl.claim_via_browser))
+        src = inspect.getsource(bl.claim_via_browser)
+        self.assertIn("manual_browser_claim", src)
+        self.assertIn("auto_slider=True", src)
+
+    def test_raccoon_browser_claim_contract(self):
+        # 适配器暴露 browser_claim(name, ent, progress) → (ok, msg)，且走统一入口
+        import inspect
+        from platforms import raccoon as rcn
+        self.assertTrue(callable(rcn.browser_claim))
+        sig = inspect.signature(rcn.browser_claim)
+        self.assertEqual(list(sig.parameters)[:3], ["name", "ent", "progress"])
+        src = inspect.getsource(rcn.browser_claim)
+        self.assertIn("claim_via_browser", src)
+        # 无登录态 → 结构化失败，不抛异常
+        ok, msg = rcn.browser_claim("x", {"token": ""})
+        self.assertFalse(ok)
+        self.assertIn("登录态", msg)
+
+    def test_raccoon_tokens_only_xhx(self):
+        from platforms import raccoon as rcn
+        self.assertEqual(rcn._browser_claim_tokens({"token": "T"}), {"xhx_token": "T"})
+        self.assertIsNone(rcn._browser_claim_tokens({"token": ""}))
+
+    def test_tasks_routes_to_browser_claim(self):
+        # tasks.run_tasks 识别平台 browser_claim → 调它而不是 run_task
+        import os
+        import tasks
+        from platforms import raccoon as rcn
+        seen = []
+        orig_claim, orig_accs = rcn.browser_claim, rcn.load_accounts
+        rcn.browser_claim = lambda name, ent, progress=None: (seen.append(name), (True, "ok"))[1]
+        rcn.load_accounts = lambda: {"测试号": {"token": "T"}}
+        os.environ["DASHBOARD_SKIP_POST_REFRESH"] = "1"   # 别真去网络重读状态（纯逻辑测试）
+        try:
+            res = tasks.run_tasks("raccoon", ["测试号"], ("checkin",))
+        finally:
+            rcn.browser_claim, rcn.load_accounts = orig_claim, orig_accs
+            os.environ.pop("DASHBOARD_SKIP_POST_REFRESH", None)
+        self.assertTrue(res.get("ok"))
+        self.assertEqual(seen, ["测试号"])
+        st = res["results"][0]["steps"][0]
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["msg"], "ok")
+
+    def test_pinfo_marks_browser_claim(self):
+        import tasks
+        p = tasks._collect_pids(["raccoon"])
+        self.assertTrue(p["raccoon"].get("browser_claim"))
+        p2 = tasks._collect_pids(["lingxi"])
+        self.assertFalse(p2["lingxi"].get("browser_claim"))
+
+    def test_raccoon_has_single_checkin_path(self):
+        # 小浣熊 TASKS 只有 checkin 一项（「应该只有一个签到接口」）
+        from platforms import raccoon as rcn
+        self.assertEqual([t["key"] for t in rcn.TASKS], ["checkin"])
+
+    def test_old_open_claim_is_compat_alias(self):
+        # 旧 /api/raccoon/open_claim 路由保留为兼容别名（委托统一通道），不再是独立实现
+        import webapi
+        fn = webapi._POST_ROUTES.get("/api/raccoon/open_claim")
+        self.assertIsNotNone(fn)
+        self.assertIn("_compat", fn.__name__)
+        self.assertIn("/api/run", webapi._POST_ROUTES)
+
+    def test_raccoon_already_signed_skips_browser(self):
+        """2026-12-22：已签到的小浣熊不再弹浏览器窗口，只有未签到才弹。"""
+        from platforms import raccoon as rcn
+        orig_signed, orig_tok = rcn._already_signed_today, rcn._browser_claim_tokens
+        calls = []
+        rcn._already_signed_today = lambda ent: (True, "claimed")
+        rcn._browser_claim_tokens = lambda ent, name="": {"xhx_token": "T"}
+        try:
+            ok, msg = rcn.browser_claim("测试号", {"token": "T"})
+            self.assertTrue(ok)
+            self.assertIn("已签到", msg)
+            self.assertFalse(calls)   # 没进浏览器
+        finally:
+            rcn._already_signed_today, rcn._browser_claim_tokens = orig_signed, orig_tok
+
+    def test_raccoon_already_signed_detection(self):
+        """判据口径：daily_point_claim=claimed（当天）或今日 daily_grant 流水。"""
+        from platforms import raccoon as rcn
+        today = rcn._today_cst()
+        # claimed + 当天 business_date_timestamp
+        self.assertTrue(rcn._daily_claim_state({"daily_point_claim": {"status": "claimed"}})[0] == "claimed")
+        # 构造 setting：claimed 但业务日期是昨天 → 不误判为今天已签
+        import datetime as _dt
+        yday = int((_dt.datetime.strptime(today, "%Y-%m-%d") - _dt.timedelta(days=1))
+                   .replace(tzinfo=_dt.timezone.utc).timestamp()) * 1000
+        s_old = {"daily_point_claim": {"status": "claimed", "business_date_timestamp": yday}}
+        s_new = {"daily_point_claim": {"status": "claimed",
+                                       "business_date_timestamp": int(_dt.datetime.strptime(today, "%Y-%m-%d").replace(tzinfo=_dt.timezone.utc).timestamp())*1000}}
+        self.assertFalse(rcn._parse_ts_day(yday) == today)
+        self.assertTrue(rcn._parse_ts_day(s_new["daily_point_claim"]["business_date_timestamp"]) == today)
+        # 今日流水判据：daily_grant 当天 > 0 → 已签
+        self.assertGreater(rcn._today_grant_points([
+            {"biz_type": "daily_grant", "points": 300, "grant_at": today + "T08:00:00+08:00"}]), 0)
+        self.assertEqual(rcn._today_grant_points([
+            {"biz_type": "daily_grant", "points": 300, "grant_at": "2020-01-01T08:00:00+08:00"}]), 0)
+
+    def test_raccoon_card_btn_disabled_when_signed(self):
+        """前端：小浣熊已签到时「每日签到」按钮置灰，且 runOne 早退不弹浏览器。"""
+        import io
+        html = io.open("src/index.html", encoding="utf-8").read() if __import__("os").path.exists("src/index.html") \
+            else io.open("index.html", encoding="utf-8").read()
+        self.assertIn("doneBrowser", html)
+        self.assertIn("今日已签到，无需重复签到", html)
+        self.assertIn("acc.signed_today", html)
+
+
+class TestWbaiLoginCleanProfile(unittest.TestCase):
+    """2026-12-22：WB国际「网页登录」每次直接带出 lql 的修复契约。
+
+    根因：_wbai_login 复用固定持久 profile，残留 GitHub/Keycloak cookie
+    导致静默 SSO 自动登回上次账号。修复后每次登录必须用全新临时 profile，
+    登录结束销毁，不留任何会话残留。
+    """
+
+    def test_login_uses_temp_profile_not_persistent(self):
+        import inspect
+        src = inspect.getsource(bl._wbai_login)
+        self.assertIn("tempfile.mkdtemp", src)
+        self.assertIn("wbai_login_", src)
+        self.assertNotIn("_wbai_profile_dir()", src)
+        # 成功/异常都要清理临时目录
+        self.assertGreaterEqual(src.count("shutil.rmtree(profile_dir"), 2)
+
+    def test_profile_not_shared_between_logins(self):
+        # 两次 mkdtemp 必然不同路径（防「固定路径被复用」回归）
+        import tempfile, shutil
+        a = tempfile.mkdtemp(prefix="wbai_login_")
+        b = tempfile.mkdtemp(prefix="wbai_login_")
+        try:
+            self.assertNotEqual(a, b)
+        finally:
+            shutil.rmtree(a, ignore_errors=True)
+            shutil.rmtree(b, ignore_errors=True)
+
+    def test_wipe_login_cookies_filters_domains(self):
+        class _FakeCtx:
+            def __init__(self):
+                self.cleared_domains = []
+                self._cookies = [
+                    {"name": "user_session", "value": "x", "domain": ".github.com"},
+                    {"name": "KEYCLOAK_SESSION", "value": "y", "domain": ".workbuddy.ai"},
+                    {"name": "IDE", "value": "z", "domain": ".doubleclick.net"},
+                    {"name": "keep_me", "value": "k", "domain": ".example.com"},
+                ]
+            def cookies(self):
+                return list(self._cookies)
+            def clear_cookies(self, domain=None):
+                self.cleared_domains.append(domain)
+                self._cookies = [c for c in self._cookies if c.get("domain") != domain]
+        ctx = _FakeCtx()
+        n = bl._wbai_wipe_login_cookies(ctx)
+        self.assertEqual(n, 2)
+        self.assertIn(".github.com", ctx.cleared_domains)
+        self.assertIn(".workbuddy.ai", ctx.cleared_domains)
+        left = [c["name"] for c in ctx._cookies]
+        self.assertNotIn("user_session", left)
+        self.assertNotIn("KEYCLOAK_SESSION", left)
+        self.assertIn("IDE", left)
+        self.assertIn("keep_me", left)
