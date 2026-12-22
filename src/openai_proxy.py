@@ -1194,8 +1194,15 @@ _WBAI_NET_RETRY_WAIT = 0.5                    # 连接层瞬时错误（无 HTTP
 _wbai_tls = threading.local()                 # 本轮实际选中的上游模型（relay 记账用）
 
 
+def _wbai_bj_hm(ts, with_sec=False):
+    """epoch → 北京时间 HH:MM(:SS)。上游 6004/限流文案固定 UTC+8，展示也必须按
+    北京时间（与机器本地时区无关，CI/UTC 机器上与用户 +8 机器输出一致）。"""
+    fmt = "%H:%M:%S" if with_sec else "%H:%M"
+    return time.strftime(fmt, time.gmtime(float(ts) + 8 * 3600))
+
+
 def _wbai_reset_ts(text):
-    """从上游错误消息解析限流重置时刻（本地 epoch），失败返回 None。
+    """从上游错误消息解析限流重置时刻（epoch），失败返回 None。
     支持：绝对（"2026-08-06 15:49:30 UTC+8重置" / "will reset at 2026-10-20 19:41:31 UTC+8"）
     与相对（"明天早上 9:30 重置"）。msg 里的时刻固定为北京时间（UTC+8）。"""
     s = str(text or "")
@@ -1210,14 +1217,17 @@ def _wbai_reset_ts(text):
         except Exception:
             pass
     # 相对表述："明天早上 9:30 重置" / "明天 02:44:26 重置"
+    # 2026-12-22：按北京时间算「明天/9:30」，不用机器本地时区（UTC 机器上会差 8h）。
     m = _re.search(r"明天[^\d]{0,6}(\d{1,2}):(\d{2})(?::(\d{2}))?", s)
     if m:
         try:
             import datetime
-            now = datetime.datetime.now()
+            bj = datetime.timezone(datetime.timedelta(hours=8))
+            now = datetime.datetime.now(bj)
             t = datetime.datetime.combine(now.date() + datetime.timedelta(days=1),
                                           datetime.time(int(m.group(1)), int(m.group(2)),
-                                                        int(m.group(3) or 0)))
+                                                        int(m.group(3) or 0)),
+                                          tzinfo=bj)
             return t.timestamp()
         except Exception:
             pass
@@ -1245,7 +1255,7 @@ def _wbai_ml_limit(name, model, line, sec=None):
         _wbai_event(_wbai_code_of(line), name, model, ts, line)
         if ts:
             _WBAI_ML_COOL[(name, str(model or "").lower())] = ts
-            return "（%s 重置）" % time.strftime("%H:%M", time.localtime(ts))
+            return "（%s 重置）" % _wbai_bj_hm(ts)
         if sec:
             ts = time.time() + int(sec)
             _WBAI_ML_COOL[(name, str(model or "").lower())] = ts
@@ -1261,7 +1271,7 @@ def _wbai_ml_limit(name, model, line, sec=None):
         # 只发生在付费模型上，别再拿它当免费行的兜底（2026-10-20 纠正）。
         ts = time.time() + 24 * 3600
         _WBAI_ML_COOL[(name, str(model or "").lower())] = ts
-        return "（约 %s 重置）" % time.strftime("%H:%M", time.localtime(ts))
+        return "（约 %s 重置）" % _wbai_bj_hm(ts)
     finally:
         _cool_save()
 
@@ -1322,7 +1332,7 @@ def _wbai_wait_retry(err, att, beat=None, acct=None, model=None):
     try:
         import server as srv
         srv.log("[proxy:wbai] 限流等待重试：最早 %s 恢复（还有 %ds，第 %d 轮）：%s"
-                % (time.strftime("%H:%M:%S", time.localtime(nxt)), int(left), att + 1,
+                % (_wbai_bj_hm(nxt, with_sec=True), int(left), att + 1,
                    str(getattr(err, "message", "") or "")[:70]))
     except Exception:
         pass

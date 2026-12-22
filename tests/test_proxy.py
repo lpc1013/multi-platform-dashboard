@@ -130,8 +130,14 @@ class TestPickFreshest(unittest.TestCase):
 
 def _future_reset(hours=3):
     """夹具用的重置时刻必须相对当前时间：写死日期会让测试在跨过那个点后自己变红
-    （2026-10-20 20:12 实测：原夹具的 19:41 已过期，三条用例同时假失败）。"""
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + hours * 3600))
+    （2026-10-20 20:12 实测：原夹具的 19:41 已过期，三条用例同时假失败）。
+    2026-12-22：上游文案固定 UTC+8，这里也按北京时间输出（与 CI/本机时区无关）。"""
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() + hours * 3600 + 8 * 3600))
+
+
+def _bj_hm(ts, fmt="%H:%M"):
+    """epoch → 北京时间字符串，测试断言不依赖运行机器时区（CI runner 是 UTC）。"""
+    return time.strftime(fmt, time.gmtime(ts + 8 * 3600))
 
 
 class _FakeHandler:
@@ -404,8 +410,8 @@ class TestWbaiModelLimit(unittest.TestCase):
                            "alternatively, you can switch to the other models"})
         ts = ox._wbai_reset_ts(line)
         self.assertIsNotNone(ts)
-        import time as _t
-        self.assertEqual(_t.strftime("%Y-%m-%d %H:%M:%S", _t.localtime(ts)),
+        # 上游写的是北京时间 → 断言也必须换成北京时间看，不能依赖本机时区
+        self.assertEqual(_bj_hm(ts, "%Y-%m-%d %H:%M:%S"),
                          "2026-10-20 19:41:31")
 
     def test_reset_ts_absolute_zh(self):
@@ -413,16 +419,17 @@ class TestWbaiModelLimit(unittest.TestCase):
         ts = ox._wbai_reset_ts("您的使用量已超出频率限制,将在 2026-08-06 15:49:30 UTC+8重置,"
                                "您也可以切换其他模型继续使用。6004 | Trace ID: x")
         self.assertIsNotNone(ts)
-        import time as _t
-        self.assertEqual(_t.strftime("%H:%M", _t.localtime(ts)), "15:49")
+        self.assertEqual(_bj_hm(ts), "15:49")
 
     def test_reset_ts_relative_tomorrow(self):
         ts = ox._wbai_reset_ts("您的使用量已超出频率限制,将在明天早上 9:30 重置")
         self.assertIsNotNone(ts)
         import datetime as _dt
-        d = _dt.datetime.fromtimestamp(ts)
+        bj = _dt.timezone(_dt.timedelta(hours=8))
+        d = _dt.datetime.fromtimestamp(ts, bj)
+        now_bj = _dt.datetime.now(bj)
         self.assertEqual((d.year, d.month, d.day),
-                         (_dt.datetime.now() + _dt.timedelta(days=1)).timetuple()[:3])
+                         (now_bj + _dt.timedelta(days=1)).timetuple()[:3])
         self.assertEqual((d.hour, d.minute), (9, 30))
 
     def test_reset_ts_unparsable_returns_none(self):
@@ -434,7 +441,7 @@ class TestWbaiModelLimit(unittest.TestCase):
                            "msg": "your usage will reset at %s UTC+8" % _future_reset()})
         tag = ox._wbai_ml_limit("acct1", "DeepSeek-V4.1-Flash", line)
         self.assertIn("重置", tag)
-        self.assertIn(time.strftime("%H:%M", time.localtime(time.time() + 3 * 3600)), tag)
+        self.assertIn(_bj_hm(ox._wbai_reset_ts(line)), tag)
         self.assertTrue(ox._wbai_ml_hit("acct1", "deepseek-v4.1-flash"))   # 大小写不敏感
         self.assertFalse(ox._wbai_ml_hit("acct2", "deepseek-v4.1-flash"))  # 其他号不受影响
         # 解析不出时刻 → 退 5h 经验窗口

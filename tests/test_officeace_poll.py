@@ -301,7 +301,7 @@ class TestAutostartGuiOnly(unittest.TestCase):
                               return_value=kill if kill is not None else []),
             mock.patch.object(oa, "_officeace_port_free", return_value=True),
             mock.patch.object(oa, "_officeace_exe_path",
-                              return_value=r"E:\OfficeAce\OfficeAce.exe"),
+                              return_value=os.path.join("OfficeAce", "OfficeAce.exe")),
             mock.patch.object(oa.subprocess, "Popen", rec),
             mock.patch.object(oa.time, "sleep", self.ft.sleep),
             mock.patch.object(oa.time, "time", self.ft.time),

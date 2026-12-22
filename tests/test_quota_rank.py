@@ -82,18 +82,18 @@ class TestUrgencyAndSortKey(unittest.TestCase):
 
     def test_urgency_picks_earliest_and_skips_empty(self):
         pk = [
-            {"name": "A", "remain": 100, "expire": "2026-12-23 23:59:59"},
-            {"name": "B", "remain": 0, "expire": "2026-12-21 13:00:00"},   # 余额 0 忽略
-            {"name": "C", "remain": 50, "expire": "2026-12-22 10:00:00"},
+            {"name": "A", "remain": 100, "expire": "2026-12-23T23:59:59+08:00"},
+            {"name": "B", "remain": 0, "expire": "2026-12-21T13:00:00+08:00"},   # 余额 0 忽略
+            {"name": "C", "remain": 50, "expire": "2026-12-22T10:00:00+08:00"},
             {"name": "D", "remain": 10, "expire": ""},                     # 无到期垫底
         ]
         u = qr.urgency(pk, now=self.NOW)
         self.assertEqual([i["name"] for i in u["items"]], ["C", "A", "D"])
-        self.assertEqual(u["earliest"], qr.parse_expire("2026-12-22 10:00:00"))
+        self.assertEqual(u["earliest"], qr.parse_expire("2026-12-22T10:00:00+08:00"))
         self.assertEqual(u["days_left"], 1)
 
     def test_expired_package_still_counts_earliest(self):
-        u = qr.urgency([{"remain": 5, "expire": "2026-12-20 00:00:00"}], now=self.NOW)
+        u = qr.urgency([{"remain": 5, "expire": "2026-12-20T00:00:00+08:00"}], now=self.NOW)
         self.assertEqual(u["days_left"], 0)
         self.assertTrue(u["earliest"] < self.NOW)
 
@@ -101,9 +101,9 @@ class TestUrgencyAndSortKey(unittest.TestCase):
         # 付费积分明天就到期，但免费层仍必须排在前面（「优先用免费的」）
         free = {"prov": "officeace", "name": "hw1",
                 "daily_free": {"remain": 100},
-                "packages": [{"remain": 999, "expire": "2026-12-22 00:00:00"}]}
+                "packages": [{"remain": 999, "expire": "2026-12-22T00:00:00+08:00"}]}
         paid = {"prov": "codearts", "name": "ca1",
-                "packages": [{"remain": 1, "expire": "2026-12-21 13:00:00"}]}
+                "packages": [{"remain": 1, "expire": "2026-12-21T13:00:00+08:00"}]}
         kf = qr.account_sort_key("officeace", "hw1", free, now=self.NOW)
         kp = qr.account_sort_key("codearts", "ca1", paid, now=self.NOW)
         self.assertEqual(kf[0], 0)
@@ -112,9 +112,9 @@ class TestUrgencyAndSortKey(unittest.TestCase):
 
     def test_same_tier_earlier_first(self):
         tomorrow = {"prov": "codearts", "name": "a",
-                    "packages": [{"remain": 1, "expire": "2026-12-22 10:00:00"}]}
+                    "packages": [{"remain": 1, "expire": "2026-12-22T10:00:00+08:00"}]}
         day_after = {"prov": "codearts", "name": "b",
-                     "packages": [{"remain": 1, "expire": "2026-12-23 10:00:00"}]}
+                     "packages": [{"remain": 1, "expire": "2026-12-23T10:00:00+08:00"}]}
         ka = qr.account_sort_key("codearts", "a", tomorrow, now=self.NOW)
         kb = qr.account_sort_key("codearts", "b", day_after, now=self.NOW)
         self.assertLess(ka, kb)
@@ -122,7 +122,7 @@ class TestUrgencyAndSortKey(unittest.TestCase):
     def test_no_expiry_sorts_last_and_is_stable(self):
         no_exp = {"prov": "codearts", "name": "a", "packages": []}
         with_exp = {"prov": "codearts", "name": "z",
-                    "packages": [{"remain": 1, "expire": "2026-12-30 10:00:00"}]}
+                    "packages": [{"remain": 1, "expire": "2026-12-30T10:00:00+08:00"}]}
         k1 = qr.account_sort_key("codearts", "a", no_exp, now=self.NOW)
         k2 = qr.account_sort_key("codearts", "z", with_exp, now=self.NOW)
         self.assertTrue(k1[1])          # exp == 0 标记
@@ -133,18 +133,18 @@ class TestUrgencyAndSortKey(unittest.TestCase):
         # WB 国际版限免行（x0.00）在 free_models 里带 until → 免费层
         ent = {"prov": "wbai", "name": "wb1",
                "free_models": [{"model": "deepseek-v4.1-flash", "free": True,
-                                "until": "2027-01-01 00:00:00", "note": "限免中"}],
+                                "until": "2027-01-01T00:00:00+08:00", "note": "限免中"}],
                "packages": [{"remain": 0, "expire": ""}]}
         k = qr.account_sort_key("wbai", "wb1", ent, now=self.NOW)
         self.assertEqual(k[0], 0)
-        self.assertEqual(k[2], qr.parse_expire("2027-01-01 00:00:00"))
+        self.assertEqual(k[2], qr.parse_expire("2027-01-01T00:00:00+08:00"))
 
     def test_wbai_expired_promo_is_not_free(self):
         ent = {"prov": "wbai", "name": "wb1",
                "free_models": [{"model": "deepseek-v4.1-flash", "free": True,
-                                "until": "2026-12-20 00:00:00", "note": "限免中",
+                                "until": "2026-12-20T00:00:00+08:00", "note": "限免中",
                                 "days_left": 0}],
-               "packages": [{"remain": 5, "expire": "2026-12-30 00:00:00"}]}
+               "packages": [{"remain": 5, "expire": "2026-12-30T00:00:00+08:00"}]}
         k = qr.account_sort_key("wbai", "wb1", ent, now=self.NOW)
         self.assertEqual(k[0], 1, "活动过期后必须退回付费层")
 
@@ -172,7 +172,7 @@ class TestDsflashChannelRank(unittest.TestCase):
         base = {"prov": "wbai", "name": "wb1", "ok": True,
                 "packages": [{"remain": 500, "expire": "2026-12-31 23:59:59"}],
                 "free_models": [{"model": "deepseek-v4.1-flash", "free": True,
-                                 "until": "2027-01-01 00:00:00", "note": "限免中"}]}
+                                 "until": "2027-01-01T00:00:00+08:00", "note": "限免中"}]}
         base.update(kw)
         return base
 
@@ -207,7 +207,7 @@ class TestDsflashChannelRank(unittest.TestCase):
         # 否则所有通道都会因同账号的一份每日免费额度挤进免费层。
         row = {"prov": "officeace", "name": "hw1", "ok": True,
                "daily_free": {"remain": 100},
-               "packages": [{"remain": 100, "expire": "2027-01-01 00:00:00"}]}
+               "packages": [{"remain": 100, "expire": "2027-01-01T00:00:00+08:00"}]}
         ch = {"prov": "officeace", "name": "hw1", "ent": self.ENT,
               "model": "deepseek-v4.1-flash", "weight": 1.0,
               "key": ("officeace", "hw1", "deepseek-v4.1-flash")}
@@ -310,7 +310,7 @@ class TestWbaiPromoResolve(unittest.TestCase):
     def test_resolve_picks_free_ds_row(self):
         ent = {"token": "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MSJ9.sig"}
         promos = [{"model": "deepseek-v4.1-flash", "days_left": 11,
-                   "until": "2027-01-01 00:00:00"}]
+                   "until": "2027-01-01T00:00:00+08:00"}]
         with mock.patch.object(ox, "_wbai_free_ds_models",
                                return_value=["deepseek-v4.1-flash"]), \
                 mock.patch.object(ox.wai, "promo_state", return_value=(promos, None, 0)):
