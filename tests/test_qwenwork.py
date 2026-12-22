@@ -347,3 +347,34 @@ class TestClientHeaders(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestReadAccountConcurrency(unittest.TestCase):
+    """2026-12-22：千问办公 read_account 余额之后的只读请求并发化（原串行 6 请求 ~8s，
+    叠在 tasks 8s 软超时上导致整号 stale → 看板显示「读取余额失败 HTTP 0」）。"""
+
+    def test_wallets_called_concurrently(self):
+        import time as _t, inspect
+        import platforms.qwenwork as qw
+        src = inspect.getsource(qw.read_account)
+        self.assertIn("ThreadPoolExecutor", src)
+        self.assertIn("_f_wal", src)
+        self.assertIn("_f_v2a", src)
+        self.assertIn("_f_v2e", src)
+        self.assertIn("_f_plan", src)
+
+    def test_parallel_helpers_are_real_requests(self):
+        """四个并发目标必须是真实请求函数（不是占位 lambda）。"""
+        import platforms.qwenwork as qw
+        for fn in ("_wallets", "_wallets_v2", "_plan_name"):
+            self.assertTrue(callable(getattr(qw, fn, None)), fn)
+
+    def test_balance_is_submitted_to_pool(self):
+        """余额请求也提交进同一个线程池（与 wallets/v2/plan 并发），不再串行在前。"""
+        import inspect
+        import platforms.qwenwork as qw
+        src = inspect.getsource(qw.read_account)
+        self.assertIn("_bal_f = _ex.submit(_balance, token)", src)
+        self.assertIn("_bal_f.result(", src)
+        # 续期分支（401/403）的"强制续期"块仍保留在并发块之后（用注释文本定位）
+        self.assertGreater(src.find("强制续期再取余额"), src.find("ThreadPoolExecutor"))

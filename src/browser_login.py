@@ -317,18 +317,33 @@ def manual_browser_claim(platform, tokens, progress=None, auto_slider=False):
             if progress:
                 progress("ready", "领取页已打开，正在等待「领取积分」入口/滑块…")
             # auto_slider：等页面加载 →（必要时）点「领取积分」→ 等滑块 → 拟人拖过
-            # 之后照常把窗口留给用户（失败/超时都安静退回手动，不打断用户）。
+            # 成功即关掉独占浏览器（2026-12-22 用户要求：签完就关，别留着窗口）；
+            # 失败/超时才把窗口留给用户手动补操作（最长到 deadline）。
+            _auto_ok = False
             if auto_slider:
                 try:
                     time.sleep(3.0)          # 等首页 JS 渲染完（顶部「领取积分」入口）
                     _ok, _stage = auto_claim_slider(page, progress=progress)
+                    _auto_ok = bool(_ok)
                     if progress:
-                        progress("slider_done", "自动拖滑块结束（%s），窗口保持打开，可手动补操作或关闭"
-                                 % ("成功" if _ok else "未成功"))
+                        progress("slider_done", "自动拖滑块结束（%s）%s"
+                                 % ("成功" if _ok else "未成功",
+                                    "，已自动关闭浏览器窗口" if _ok else "，窗口保持打开可手动补操作或关闭"))
                 except Exception as e:
                     if progress:
                         progress("slider_err", "自动拖滑块异常（可手动拖）：%s" % str(e)[:100])
-            # 让浏览器窗口保持到用户关闭（最长 10 分钟）；
+            if _auto_ok:
+                # 成功：留 1.5s 让页面把"已领取"状态刷出来（也避免立刻关窗触发上游取消），再关
+                try:
+                    time.sleep(1.5)
+                except Exception:
+                    pass
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+                return True, "小浣熊每日积分已领取（自动拖滑块成功，浏览器已关闭）", url
+            # 未成功：让浏览器窗口保持到用户关闭（最长 10 分钟）；
             # 用户关掉窗口后循环自然结束。不阻塞 HTTP 请求线程（调用方在后台线程跑）。
             deadline = time.time() + (cfg.get("deadline") or 600)
             while time.time() < deadline:
@@ -711,6 +726,8 @@ def auto_claim_slider(page, progress=None, click_texts=None, wait_slider=12.0, m
         if progress:
             progress("already", "页面显示今日已领取，无需再拖滑块")
         return True, "already"
+    # 0c) 先探一次：如果点入口后等不到滑块（如今日已签、入口不弹窗），最多再点一轮
+    # 就不再重复点，避免在已签过的页面上白点 3 轮入口（日志里会连出 claim_click_miss）。
     for attempt in range(1, max_clicks + 1):
         # 若滑块其实已经弹着（上一轮点完才出现），直接拖，不再重复点入口
         fr, info = _find_slider(page)

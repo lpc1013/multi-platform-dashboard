@@ -35,6 +35,13 @@ import json
 import time
 import threading
 
+# 无控制台运行（pythonw.exe，开机自启计划任务）时 sys.stdout/stderr 为 None，
+# 直接 print 会 AttributeError 导致起不来；统一指向 devnull（日志仍写 logstore 文件）。
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8", errors="replace")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8", errors="replace")
+
 # ⚠ 启动看板.bat 显式 chcp 936：stdout/stderr 被重定向到文件/管道时用 cp936 编码，
 # 而代码里多处直接 print("⚠ …"/"✓ …")——GBK 编不出这些字符会 UnicodeEncodeError，
 # 最重的一处（registry.py 适配器加载失败分支）会让后端直接起不来。
@@ -89,6 +96,10 @@ import urllib.request
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
+    # 2026-12-21：socketserver 默认 request_queue_size=5（listen backlog），
+    # 实测 50 并发起大量 WinError 10061 连接被拒（请求根本没进调度）。
+    # 提到 256 与 ds-flash 池容量（约 467）匹配，允许突发连接排队进入。
+    request_queue_size = 256
 
     def handle_error(self, request, client_address):
         """客户端（浏览器/iframe/curl）提前断开连接时，stdlib 会在读取请求阶段

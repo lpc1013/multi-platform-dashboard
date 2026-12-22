@@ -537,7 +537,50 @@ def read_account(name, ent):
         renewed = token != old
         renew_msg = m
 
-    bal, err = _balance(token)
+    # ── 6 个只读请求（balance / wallets / v2 active / v2 expired / plan）全并发 ──
+    # 实测每个 ~1.0~1.5s，串行 6 个 ~8s；叠在 tasks 的 8s 软超时上就会「超过 8.0s
+    # 未返回」→ 整号被标 stale → 看板显示「读取余额失败 HTTP 0 ...」。全部并发后
+    # 总耗时 ≈ 最慢那个（~1.5~3s）。失败也不影响主结果：余额失败走原错误分支；
+    # 钱包/明细失败按空处理（与原逻辑一致）。注意续期逻辑保持原样（余额 401/403 时）。
+    v2_err = None
+    _bal_f = None
+    try:
+        import concurrent.futures as _cf
+        _ex = _cf.ThreadPoolExecutor(max_workers=6)
+        _bal_f = _ex.submit(_balance, token)
+        _f_wal = _ex.submit(_wallets, token)
+        _f_v2a = _ex.submit(_wallets_v2, token, "active")
+        _f_v2e = _ex.submit(_wallets_v2, token, "expired")
+        _f_plan = _ex.submit(_plan_name, token)
+        try:
+            wal, _werr = _f_wal.result(timeout=6)
+        except Exception:
+            wal, _werr = None, None
+        try:
+            _a_its, _a_err = _f_v2a.result(timeout=6)
+        except Exception:
+            _a_its, _a_err = None, None
+        try:
+            _e_its, _e_err = _f_v2e.result(timeout=6)
+        except Exception:
+            _e_its, _e_err = None, None
+        try:
+            plan = _f_plan.result(timeout=6) or ""
+        except Exception:
+            plan = ""
+        try:
+            bal, err = _bal_f.result(timeout=6)
+        except Exception:
+            bal, err = None, "余额请求异常"
+        _ex.shutdown(wait=False)
+    except Exception:
+        bal, err = _balance(token)
+        wal, _werr = _wallets(token)
+        _a_its, _a_err = _wallets_v2(token, "active")
+        _e_its, _e_err = _wallets_v2(token, "expired")
+        plan = _plan_name(token)
+
+    # 401/403 且未续期 → 强制续期再取余额（与旧逻辑一致）
     if bal is None and ("401" in str(err) or "403" in str(err)) and not renewed:
         old = token
         ok, m = try_refresh(name, ent, force=True)
@@ -560,9 +603,6 @@ def read_account(name, ent):
             empty["error"] = "读取余额失败：%s" % err
         empty["extra"]["renew_msg"] = renew_msg
         return empty
-
-    wal, _werr = _wallets(token)
-    packages = []
     wallet_total = 0.0          # wallets 侧汇总（更新有滞后，仅作总额参照）
     detail = {}                 # 月度/长期拆分，只做说明，不重复计入 packages
     if isinstance(wal, dict):
@@ -577,20 +617,15 @@ def read_account(name, ent):
                 detail[label] = round(float(blk.get("total_balance") or 0), 4)
             except (TypeError, ValueError):
                 detail[label] = 0.0
-
-    # ── 分母口径：历史累计获得（2026-12-21 修正）──
-    # 个人钱包历史在 https://qwenwork.cn/user/v2/wallets（active/expired 分页），
-    # 桌面端 2.7.1 的 getPersonalWalletPage 用的就是它。expired 列表 = 曾发放、
-    # 已到期/用完的额度批次。每笔只给 balance（发放额 - 已用），不直接给发放额；
-    # 已用完（balance=0）无法反推 → 按官方个人版权益页的发放规则映射 source→发放额，
-    # 命中才计入，未命中（campaign_* 活动）不编造。
-    v2_items, v2_err = [], None
-    for _lc in ("active", "expired"):
-        its, e = _wallets_v2(token, _lc)
-        if e and not its:
-            v2_err = e
-        if its:
-            v2_items.extend(its)
+    v2_items = []
+    if _a_err and not _a_its:
+        v2_err = _a_err
+    if _a_its:
+        v2_items.extend(_a_its)
+    if _e_err and not _e_its and not v2_err:
+        v2_err = _e_err
+    if _e_its:
+        v2_items.extend(_e_its)
     granted, unknown_n, granted_src = _granted_from_wallets(v2_items)
     if granted and granted > 0:
         total = max(granted, bal)
@@ -600,6 +635,7 @@ def read_account(name, ent):
         total = max(wallet_total, bal)
         total_src = "fallback"
     used = max(total - bal, 0.0)
+    packages = []
     wallet_batches = []
     if total > 0:
         # 2026-12-21：按 wallet 逐笔列「到期批次」——实测一个号有 2~3 个钱包
@@ -629,7 +665,6 @@ def read_account(name, ent):
             "perpetual": False, "kind": "积分",
         })
 
-    plan = _plan_name(token)
     # 2026-12-21 用户核实：千问办公是「每月赠送积分」（月度额度），**不是每日签到**。
     # 旧文案按「每日积分」口径写（daily_credits）会误导成有每日任务，这里改为月度口径。
     monthly_cred = detail.get("月度积分", 0.0) if isinstance(detail, dict) else 0.0

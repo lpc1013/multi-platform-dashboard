@@ -99,6 +99,12 @@ python server.py          # 默认 http://127.0.0.1:8799
 python server.py 9000     # 指定端口
 ```
 
+**开机自启（Windows，可选）**：
+
+- 双击 `安装开机自启.bat`：注册计划任务 `DashboardAnalysis_AutoStart`，当前用户**登录后延迟 30 秒**由 `pythonw.exe` 后台无窗口运行 `src/server.py`（不限制运行时长、允许电池供电、异常退出 1 分钟后自动重启，最多 3 次）
+- 取消：双击 `卸载开机自启.bat`（仅删任务，不影响正在运行的服务）
+- 任务详情：`schtasks /Query /TN DashboardAnalysis_AutoStart /V /FO LIST`
+
 ### 3. 添加账号
 
 浏览器打开 `http://127.0.0.1:8799`，在对应平台卡片上：

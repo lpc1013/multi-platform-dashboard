@@ -505,7 +505,11 @@ def _claim_progress(jid, status, text):
 
 
 def _run_claim_job(jid, platform, name, tokens):
-    """后台线程：打开手动领取页 + auto_slider=True 自动拖阿里云滑块。"""
+    """后台线程：打开手动领取页 + auto_slider=True 自动拖阿里云滑块。
+
+    结束（成功/失败/异常）后**立即刷新该平台缓存**（_invalidate_state），
+    这样签到成功后看板「每日签到」状态立刻变成已签（否则要等下一轮 SWR 才更新）。
+    """
     import browser_login as blmod
     job = CLAIM_JOBS.get(jid)
     if not job:
@@ -518,6 +522,12 @@ def _run_claim_job(jid, platform, name, tokens):
         job["ok"], job["result"] = False, "异常：" + str(e)[:160]
     finally:
         job["finished"] = True
+        # 立即失效本平台缓存（下轮 SWR/用户刷新马上拿到「已签到」）；失败也做，
+        # 因为失败消息同样值得状态快照保持一致。
+        try:
+            _invalidate_state()
+        except Exception:
+            pass
         with _claim_lock:
             for k, v in list(CLAIM_JOBS.items()):
                 if v.get("finished") and time.time() - v.get("started", 0) > 600:

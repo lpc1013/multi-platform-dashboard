@@ -227,3 +227,29 @@ class TestClaimJobApiContract(unittest.TestCase):
         # 不存在的 jid 静默（不抛）
         tasks._claim_progress("nope", "a", "b")
         tasks.CLAIM_JOBS.pop(jid, None)
+
+
+class TestAutoClaimClosesBrowser(unittest.TestCase):
+    """2026-12-22：一键签到成功后必须自动关掉独占浏览器；失败才留给用户手动。"""
+
+    def test_source_closes_on_success(self):
+        import inspect
+        src = inspect.getsource(bl.manual_browser_claim)
+        # 成功分支：先 browser.close() 再 return True（含「已关闭」提示）
+        self.assertIn("_auto_ok", src)
+        self.assertIn("已自动关闭浏览器窗口", src)
+        self.assertIn("浏览器已关闭", src)
+        # 成功分支的 close 必须在保持窗口循环之前
+        i_ok = src.find("if _auto_ok:")
+        i_loop = src.find("deadline = time.time()")
+        self.assertGreater(i_ok, 0)
+        self.assertGreater(i_loop, i_ok)
+        self.assertIn("browser.close()", src[i_ok:i_loop])
+
+    def test_failure_keeps_window_open(self):
+        import inspect
+        src = inspect.getsource(bl.manual_browser_claim)
+        # 未成功分支仍走「窗口保持到 deadline」的循环
+        i_ok = src.find("if _auto_ok:")
+        i_loop = src.find("deadline = time.time()")
+        self.assertIn("while time.time() < deadline", src[i_loop:])
