@@ -110,6 +110,7 @@ class TestTravelReadError(ReadAccountBase):
 
 
 class TestPersistToken(ReadAccountBase):
+    @unittest.skipUnless(os.name == "nt", "DPAPI 字段加密仅 Windows；Linux 上 secret_box 走明文存储，无 dpapi: 前缀")
     def test_persist_keeps_dpapi_encryption_and_identity(self):
         tmp = tempfile.mkdtemp(prefix="wbtest")
         path = os.path.join(tmp, "wb_login_result.json")
