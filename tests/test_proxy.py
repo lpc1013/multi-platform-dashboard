@@ -167,6 +167,13 @@ def _sse(*chunks):
 class TestRelayAggregate(unittest.TestCase):
     def setUp(self):
         ox._catalog.update(ts=0.0, builtin=[], benefit=set())
+        # 2026-12-22：自包含化——relay 走多账号池 _pool_ents，不 mock 时会去读
+        # 真实数据目录的 CodeArts 账号（本机有账号→假绿；CI 空目录→503）。
+        self._pool_ents = mock.patch.object(
+            ox, "_pool_ents",
+            side_effect=lambda prov: [("acct", _ENT)] if prov == "codearts" else [])
+        self._pool_ents.start()
+        self.addCleanup(self._pool_ents.stop)
 
     def test_non_stream_aggregates(self):
         h = _FakeHandler()

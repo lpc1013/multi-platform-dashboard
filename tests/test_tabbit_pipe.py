@@ -260,7 +260,17 @@ class TestReadTabbitIntegration(unittest.TestCase):
     """read_tabbit：文件 locked 时的管道分流与文案。"""
 
     def _run_read(self, pipe_side):
-        with mock.patch.object(li, "_chromium_key", return_value=b"k" * 32), \
+        # 2026-12-22：自包含化——read_tabbit 先扫 TABBIT_DIRS 找 Local State；
+        # 本机装过 Tabbit 才会命中（假绿），CI/空目录会提前返回「未找到浏览器数据」。
+        # 这里造一个临时 User Data 目录并替换 TABBIT_DIRS，绕开对本机客户端的依赖。
+        import shutil
+        import tempfile
+        udir = tempfile.mkdtemp(prefix="tb_ud_")
+        self.addCleanup(shutil.rmtree, udir, True)
+        with open(os.path.join(udir, "Local State"), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        with mock.patch.object(li, "TABBIT_DIRS", [udir]), \
+             mock.patch.object(li, "_chromium_key", return_value=b"k" * 32), \
              mock.patch.object(li, "_tabbit_cookie_dbs",
                                return_value=["/nope/Cookies"]), \
              mock.patch.object(li, "_run_tabbit_pipe", **pipe_side):
