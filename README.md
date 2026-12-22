@@ -1,6 +1,8 @@
 # 多平台账号看板 · Multi-Platform Dashboard
 
-一个**纯本地运行**的多平台账号管理看板：集中查看多个 AI / 云服务平台的账号登录状态、积分与额度到期情况，一键执行每日签到；内置一个 **OpenAI 兼容反代**，把 5 个上游的模型额度统一暴露为本机 `/v1` 接口。
+![tests](https://github.com/lpc1013/multi-platform-dashboard/actions/workflows/tests.yml/badge.svg)
+
+一个**纯本地运行**的多平台账号管理看板：集中查看多个 AI / 云服务平台的账号登录状态、积分与额度到期情况，一键执行每日签到；内置一个 **OpenAI 兼容反代**（chat / messages / responses 三种方言），把 6 个上游的模型额度与跨平台 `ds-flash` 统一池暴露为本机 `/v1` 接口；并原生融合 Token 消耗分析工作台。
 
 > **设计原则**：所有凭据与令牌**只保存在本机**，后端仅监听 `127.0.0.1`，不出回环地址。
 
@@ -8,22 +10,24 @@
 
 ## 支持的平台
 
-当前接入 **12 个平台**，均为单文件适配器（`src/platforms/*.py`）。
+当前接入 **14 个平台**，均为单文件适配器（`src/platforms/*.py`）。
 
 | 平台 | 说明 | 签到 / 任务 |
 |---|---|---|
-| WorkBuddy | 账号状态与积分 | 每日签到 / 派小猫 / 打招呼 / **连签+**（抽奖·补签·连登奖励） |
-| WorkBuddy 国际版 | 网页登录链路（Keycloak SSO → 控制台换 token） | 签到 |
-| MiniMax | 多账号（三重身份 + 双令牌，RT 一次性轮换） | 签到 |
-| 百度 DuMate | 网页版 + 本地客户端导入（BDUSS 解密） | 签到 |
-| 灵犀 / WPS | `wps_sid` cookie 登录 | 签到 |
-| Trae | 手机号短信登录（OAuth PKCE） | 签到 |
-| Qoder CN | 设备码授权流程 | 领取 Credits |
-| ZCode (z.ai) | CLI OAuth 流程 | 领取赠送额度 |
+| WorkBuddy | 账号状态与积分 | 每日签到 / 派小猫出行 / 给 AI 打招呼 / **连签+**（抽奖·补签·连登奖励） |
+| WorkBuddy 国际版 | 网页登录链路（Keycloak SSO → 控制台换 token） | 每日签到 / 每日活跃 |
+| MiniMax Code | 多账号（三重身份 + 双令牌，RT 一次性轮换） | 每日签到 |
+| 豆包 | 网页 Cookie 登录；19 位设备指纹派生（`device_id/web_id/tea_uuid`），v3 活动接口 | 每日签到 |
+| 百度搭子 DuMate | 网页版 + 本地客户端导入（BDUSS 解密）；API 走 `console.bce.baidu.com` + `csrftoken` | 每日签到 / 每日抽奖 |
+| WPS 灵犀 | `wps_sid` cookie 登录 | 每日签到 |
+| Trae | 手机号短信登录（OAuth PKCE） | 每日签到 |
+| Qoder CN | 设备码授权流程 | 每日领取 100 Credits |
+| ZCode（z.ai） | CLI OAuth 流程（套餐读 `marketing/touch`） | 领取赠送额度 |
 | OfficeACE（华为云） | 本地客户端 API + `runtime-state.json` 端口发现 | 每日登录领取 |
-| CodeArts Agent（华为云） | 自建 OAuth + DPoP，STS 临时密钥 | 每日领取积分 |
-| TeleAgent（星辰） | 本机客户端凭据 + 请求签名 | 签到 |
-| Tabbit | cookie JWT + 会话接口 | 每日签到 / 桌面宠物 |
+| CodeArts Agent（华为云） | 自建 OAuth + DPoP，STS 临时密钥 / 永久 AK/SK | 每日签到（领取积分） |
+| 千问办公 | 手机号直登（PKCE）/ 设备链；推理经 wasm 签名 sidecar（`src/qw_sign/`） | 无签到接口（按月赠送积分，只读） |
+| 商汤小浣熊 | 手机号 + 密码登录（可粘贴 token 兜底）；领取需阿里云滑块 | 每日签到（一键自动拖滑块） |
+| Tabbit | cookie JWT + 会话接口（LocalAgent 公共管道兜底） | 每日签到 |
 
 ---
 
@@ -33,10 +37,10 @@
 dashboard_analysis/
 ├── src/
 │   ├── index.html          # 单文件前端（三视图：home / proxy / tokens，实时读盘，改完刷新即生效）
-│   ├── server.py           # 薄启动壳（标准库 http.server，127.0.0.1:8799）
+│   ├── server.py           # 薄启动壳（标准库 ThreadingTCPServer，127.0.0.1:8799）
 │   ├── webapi.py           # 路由与处理器（/api/* 全部端点）
 │   ├── registry.py         # 平台注册表（导入即加载 platforms/，失败只告警不拖垮后端）
-│   ├── tasks.py            # 任务编排与状态聚合
+│   ├── tasks.py            # 任务编排与状态聚合（SWR 缓存）
 │   ├── account_service.py  # 各登录通道成功后的统一落盘入口（不覆盖其他账号）
 │   ├── cred_store.py       # 凭据存储层（原子写 + 进程内/跨进程双重锁 + 身份指纹键名分配）
 │   ├── secret_box.py       # 敏感字段静态加密（Windows DPAPI，落盘即密文）
@@ -44,22 +48,32 @@ dashboard_analysis/
 │   ├── local_import.py     # 各平台本地凭据读取与解密
 │   ├── oauth_common.py     # 登录共享基建（job 调度 / PKCE / 浏览器助手）
 │   ├── oauth_*.py          # 登录框架平铺模块（设备码 / 各平台短信直登）
-│   ├── browser_login.py    # 受控 Chromium 登录
+│   ├── browser_login.py    # 受控 Chromium 登录 / 手动领取与滑块
 │   ├── backup_creds.py     # 凭据加密备份/恢复（PBKDF2 + Fernet 单文件）
 │   ├── fetch_state.py      # 状态抓取
-│   ├── token_panel.py      # Token 消耗面板桥接层（Node 内核 + 模板注入）
+│   ├── token_panel.py      # Token 面板桥接层（Node 采集内核 + 数据缓存 + 脱敏）
+│   ├── token_dump.js       # 采集内核入口（复用 wb-usage-tracker 的 Node 内核）
+│   ├── quota_rank.py       # 额度排序（免费优先 / 先到期先用）
+│   ├── compat_api.py       # Anthropic / Responses 方言翻译（→ chat 管道）
 │   ├── logstore.py         # 运行日志（内存 + backend_run.log，1MB 轮转）
 │   ├── errors.py           # 统一异常体系（StorageError / AuthError / UpstreamError）
-│   ├── openai_proxy.py     # OpenAI 兼容反代（5 上游统一账号池）
+│   ├── openai_proxy.py     # OpenAI 兼容反代（上游统一账号池 + ds-flash 聚合）
 │   ├── workbuddy_login.py  # WorkBuddy 登录
-│   ├── assets/template.html# Token 面板渲染模板（仓库内副本，改样式即生效）
+│   ├── assets/
+│   │   ├── template.html   # Token 面板渲染源（唯一源）
+│   │   └── token_panel.js  # 由 docs/build_token_panel.py 编译生成的 Shadow DOM 模块
+│   ├── qw_sign/            # 千问办公 COSY 签名 sidecar（Node）
 │   └── platforms/          # 平台适配器（每个平台一个文件）
 │       ├── _util.py        #   共用工具（数值转换 / 凭据加解密）
-│       ├── workbuddy.py  workbuddy_ai.py  minimax.py  baidu_dumate.py
-│       ├── lingxi.py     trae.py          qoder.py    zcode.py
-│       └── officeace.py  codearts.py      teleagent.py  tabbit.py
-├── tests/                  # pytest（212 项）
+│       ├── workbuddy.py  workbuddy_ai.py  minimax.py    doubao.py
+│       ├── baidu_dumate.py  lingxi.py     trae.py       qoder.py
+│       └── zcode.py  officeace.py  codearts.py  qwenwork.py  raccoon.py  tabbit.py
+├── docs/
+│   ├── build_token_panel.py# template.html → token_panel.js 构建脚本
+│   └── legacy/             # 历史脚本与旧文档（参考用）
+├── tests/                  # unittest 单元测试（738 项，GitHub Actions 双 OS × 3.12/3.14）
 ├── 启动看板.bat            # Windows 一键启动（GBK 编码）
+├── 安装开机自启.bat / 卸载开机自启.bat
 └── requirements.txt
 ```
 
@@ -158,24 +172,27 @@ python backup_creds.py load <文件>.creds # 恢复（默认不覆盖已有文�
 - **读取失败如实上报**：上游查不到额度时卡片显示「每日免费额度读取失败」并附上游原文，
   不会静默显示 0
 - **接口契约**：`GET /api/pool_quota?provider=<上游>` 的 `provider` 必须显式指定
-  （`codearts` / `teleagent` / `officeace` / `tabbit` / `wbai`，国际版别名 `workbuddy_intl`）；
+  （`codearts` / `officeace` / `wbai` / `qwenwork` / `tabbit` / `raccoon` / `lingxi`，国际版别名 `workbuddy_intl`）；
   缺省或拼错返回 **400** 并列出可选值，不会降级成「有账号但查不了额度」的误导结果
 
 ---
 
 ## Token 消耗面板
 
-看板内置 `/tokens` 路由，按平台汇总本机 token 用量：
+看板内置「Token 消耗」工作台（侧栏切到该视图即可），按平台汇总本机 token 用量：
 
+- **原生 Shadow DOM 挂载（2026-12-21 取消 iframe）**：`#view-tokens > #tokroot` 是 Shadow DOM 宿主，由 `src/assets/token_panel.js`（`window.__MountTokenPanel(host, data, opts)`）挂载，样式与主控制台彻底隔离，滚动与整页同一上下文
+- **模块 API**：`{ setView, setDark, setLive, applyData, refresh, getState, rerender, destroy }`；数据经 `/api/tokens` 拉取，实时更新走 `/api/stream`（SSE）；独立整页路由 `/tokens` 保留作为回退页
+- **改样式必须重建**：渲染源是 `src/assets/template.html`，修改后执行
+  `python docs/build_token_panel.py` 重新编译 `src/assets/token_panel.js`（直接改 `template.html` 不重建不生效）
 - **平台分类**：`WorkBuddy 国内版` / `WorkBuddy 国际版` / `Qoder` / `Codex`；顶部平台卡与下拉框可把整页过滤到单一平台，账号下拉会随平台收敛
 - **积分口径**：跨平台时 KPI 标题为「平台积分合计」，金额估算与 API 直购价只按 WorkBuddy 统计（标注 `WB`）；过滤到 Qoder 时标题变「Qoder 积分」，金额与 API 直购价显示「—」，纯估算窗口内缓存命中率也显示「—」
 - **环比（上期）**：按当前平台 / 账号过滤后从请求级现算，不再拿全平台总量去比单平台
 - **采集内核**：复用 `wb-usage-tracker` 的 Node 内核（`token_dump.js` + 本地 `dashboard` 目录），负责 WorkBuddy / Codex
 - **Qoder 合并**：`src/token_panel.py` 读取旧版 IDE `local.db` 的真实 token；新版客户端/CLI 的 `~/.qoder-cn/projects/**/*.jsonl` 只写 credits 与 `context_usage_ratio`，故按压缩事件 `preTokens / ratio` 校准上下文窗口（200k / 400k / 1M），再用 `ratio × 窗口` 估算输入、按回复文本长度估算输出；请求数、会话、积分仍取自日志原文。平台卡与 KPI 脚注会标注「估算」
 - **真实 token 开关**：用户环境变量 `QODERCN_EXPOSE_TOKEN_USAGE=1`（同时写入 `QODER_EXPOSE_TOKEN_USAGE=1`），重启 Qoder 后新会话若开始写入 token，解析器会自动优先使用真实值
-- **渲染模板**：`src/assets/template.html`（仓库内副本，改样式即生效，无需重启）
 - **数据桥接**：`src/token_panel.py` 注入脱敏后的 JSON，做 TTL 缓存与后台刷新；Qoder 日志按文件 mtime 缓存，分钟级刷新不会重复解析
-- **视图分区**：概览、量能趋势、工作空间、时段热力、请求分布、积分消耗。分区切换由外层 `src/index.html` 侧栏驱动 iframe 的 `body.dataset.view`，模板自身不含导航按钮
+- **视图分区**：概览、量能趋势、工作空间、时段热力、请求分布、积分消耗，由模块 `setView` 切换
 
 > 积分跨平台不可互换：WorkBuddy 与 Qoder 各自独立计费，单平台过滤下看到的才是该平台真实积分。
 
@@ -183,10 +200,10 @@ python backup_creds.py load <文件>.creds # 恢复（默认不覆盖已有文�
 
 ---
 
-## OpenAI 兼容反代（4 上游统一账号池 + DS-Flash 聚合）
+## OpenAI 兼容反代（6 上游统一账号池 + DS-Flash 聚合）
 
-后端内置 OpenAI 兼容端点，把 **CodeArts / OfficeACE / 千问办公 / WorkBuddy 国际版**
-四个上游的模型额度统一暴露为本机 API。任何支持自定义 `base_url` 的客户端
+后端内置 OpenAI 兼容端点，把 **CodeArts / OfficeACE / 千问办公 / WorkBuddy 国际版 / 商汤小浣熊 / WPS 灵犀**
+六个上游的模型额度统一暴露为本机 API。任何支持自定义 `base_url` 的客户端
 （Cherry Studio、ChatBox、openai sdk 等）都可直接接入。
 
 > Tabbit 不接入反代池（2026-12-01 用户定案）：它的账号登录、额度与签到仍在
@@ -220,9 +237,13 @@ POST http://127.0.0.1:8799/v1/chat/completions  # 流式透传 / 非流式聚合
 | model 形态 | 上游 | 说明 |
 |---|---|---|
 | `ds-flash` / `deepseek-v4.1-flash` / `ds4.1-flash` | **DS-Flash 统一池** | 多平台 DeepSeek-V4.1-Flash 聚合：负载均衡 + 故障转移（见下节） |
-| `wb:xxx` / `WB-xxx` | WorkBuddy 国际版 | 如 `wb:auto`、`wb:gpt-6-astra`、`WB-glm-5.3` |
+| `wb:xxx` / `WB-xxx` | WorkBuddy 国际版 | 如 `wb:auto`、`wb:gpt-6-astra`、`WB-glm-5.3`、`WB-ds4.1flash` |
+| `CA-xxx` | CodeArts | 如 `CA-GLM-5.2`；无前缀模型默认也走 CodeArts |
+| `OA-xxx` | OfficeACE（果办） | 仅存在于果办目录的模型；与 CodeArts 交集名仍归 CodeArts |
+| `QW-xxx` | 千问办公 | 如 `QW-deepseek-flash` |
+| `RX-xxx` | 商汤小浣熊 | DS 行名带快照日期，运行时按账号目录解析 |
+| `LX-xxx` | WPS 灵犀 | 运行时按账号目录解析 |
 | `TB-xxx` / `tb:xxx` | ❌ 不路由 | Tabbit 已移出反代池，直接 400 `tabbit_not_proxied` |
-| 命中 TeleAgent 目录 | TeleAgent | 如 `chat-*` |
 | 其余 / 空（除 ds-flash 系列） | CodeArts | 默认上游 |
 
 > 注意：`deepseek-v4.1-flash` 现在**直接路由到 DS-Flash 统一池**（不再单独走 CodeArts），
@@ -270,17 +291,18 @@ env_key = "OPENAI_API_KEY"   # 值随便填，本机默认不校验
 > 设了 `DASHBOARD_PROXY_API_KEY` 时，Anthropic 客户端用 `x-api-key` 头、OpenAI 客户端用
 > `Authorization: Bearer`，两种都可（`gate()` 两个都认）。
 
-### 模型清单（实测 75 个，另含虚拟模型 `ds-flash`）
+### 模型清单（以 `/v1/models` 实时返回为准，另含虚拟模型 `ds-flash`）
 
 - **虚拟聚合模型 `ds-flash`**：见下节；别名 `deepseek-v4.1-flash` / `ds4.1-flash`
 - **CodeArts 福利模型（每日免费额度，自动带 `maas_type: benefit`）**：
   `deepseek-v4.1-flash`、`deepseek-v4-flash-0731`、`deepseek-v4-pro-0813`、`glm-5.3-flash`
 - **CodeArts 内置模型（消耗积分）**：`GLM-5.2`、`glm-5.3`、`glm-5.2-sft-harmony`、
   `openpangu-2.0-flash`、`openpangu-2.0-pro`、`Qwen3-VL-235B`、`kimi-k2.6-vl`
-- **WorkBuddy 国际版（`wb:` 前缀，31 个）**：含 `wb:auto`、`wb:default-model`、
+- **WorkBuddy 国际版（`wb:` / `WB-` 前缀）**：含 `wb:auto`、`wb:default-model`、
   `wb:deepseek-v4.1-flash`、`wb:hy3`、`wb:step-5-preview`、`wb:gpt-6-*`、`wb:glm-*`、
   `wb:kimi-*`、`wb:gemini-*`、`wb:grok-4.7` 等
 - **千问办公（`QW-` 前缀）**：档位模型，如 `QW-deepseek-flash`
+- **小浣熊 / 灵犀（`RX-` / `LX-` 前缀）**：按账号目录运行时解析真实模型行
 - **Tabbit**：不提供模型（已移出反代池，仅保留账号/额度/签到）
 
 ### DS-Flash 统一池（多平台 DeepSeek-V4.1-Flash 聚合入口）
@@ -314,7 +336,7 @@ env_key = "OPENAI_API_KEY"   # 值随便填，本机默认不校验
     无需人工切流；`_wbai_quota_info` 同时算「免费包/积分包最早到期」给排序用。
   - `least_conn`：挑在途最少的通道，天然适配并发突发；`weighted`：按权重展开轮询；
     `expiry`：纯到期优先（始终取排序最前）。
-  - 每通道并发上限约束（CodeArts=3，果办=16，千问=4，其余=64）：超过上限的通道直接跳过。
+  - 每通道并发上限约束（CodeArts=3，果办=16，WB 国际=64，千问=4，小浣熊=2，灵犀=3）：超过上限的通道直接跳过。
   - 到期数据来自各平台 `read_account`，TTL 缓存 120s（`_dsflash_quota_*`），热路径只读缓存、
     后台线程补算；`webapi._pool_quota_compute` 算好的行回灌缓存，看板开着时排序即时准确。
 - **小浣熊每日积分为 7 天有效**（`daily_grant` 流水带 `expire_at`，实测发放日+6~7 天，
@@ -352,7 +374,7 @@ deepseek-v4.1-flash → hy3 → step-5-preview → hy4-preview-f
 
 ### 账号池与故障切换
 
-五个上游**共用一个账号池实现**（`_open_pool`），不按平台各写一套：
+六个上游**共用一个账号池实现**（`_open_pool`），不按平台各写一套：
 
 - 同平台账号按「**未冷却优先 → 有效期新到旧**」排序，`wbai` 额外按「免费包 > 积分 > 无」排序
 - 换号判定发生在**首个 chunk 到达之前**，客户端完全无感，不会重复输出
@@ -413,11 +435,19 @@ print(c.chat.completions.create(
 ## 测试与自检
 
 ```bash
-python -m pytest tests/ -q          # 212 项，全绿
+# 仓库根目录执行；Windows 上也可用项目解释器：
+# %LOCALAPPDATA%\Python\pythoncore-3.14-64\python.exe -m unittest discover -s tests
+python -m unittest discover -s tests -v     # 738 项，全绿
 ```
 
-覆盖：凭据存储原子写与并发、DPAPI 加解密、数据目录迁移、异常体系、
-反代账号池切换 / 行级限流解析 / 非流式聚合 / 审计日志、Tabbit 会话与管道、核心状态聚合。
+- **CI**：`.github/workflows/tests.yml` 在每次 push / PR 运行，矩阵为
+  `ubuntu-latest / windows-latest × Python 3.12 / 3.14`，仅安装 `requests` + `cryptography`；
+  失败时把 `FAIL/ERROR` 摘要转成 GitHub annotation 便于直接定位
+- **自包含**：测试不发起真实外网请求、不依赖本机数据目录（`%LOCALAPPDATA%\dashboard_analysis`）
+  或已安装的桌面客户端，时区无关（UTC runner 与 UTC+8 本机结果一致）
+- 覆盖：凭据存储原子写与并发、DPAPI 加解密（非 Windows 自动跳过）、数据目录迁移、异常体系、
+  反代账号池切换 / 行级限流解析（6004 重置时刻按北京时间）/ 非流式聚合 / 审计日志、
+  DS-Flash 统一池排序与分层轮询、Tabbit 会话与管道、小浣熊签到关窗、核心状态聚合
 
 ---
 
